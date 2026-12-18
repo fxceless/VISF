@@ -154,6 +154,9 @@ pub struct ClubVenue {
 /// Live-verified `CInteriorProxy[+0x00]` 64-bit `arch_key` of The Jack of Hearts (`proxy_idx=1103`).
 pub const JACK_OF_HEARTS_ARCH_KEY: u64 = 0xA759_5277_6FFE_DEE3;
 
+// Live-verified through ViceHook Custom LUA Script
+pub const DELIGHTS_ARCH_KEY: u64 = 0x86D1_0D9D_9B90_027C;
+
 /// Verified Jack of Hearts raised stages (`levels.rpf@0xf8648000` `nm_19_jack_of_hearts_stage_blocking`
 /// `row=571` + live stage dancer sweeps across both stepped 1st-floor levels).
 pub const JACK_OF_HEARTS_STAGE_ZONES: &[ClubStageZone] = &[
@@ -204,20 +207,50 @@ pub const JACK_OF_HEARTS_VIP_BOOTHS: &[ClubVipBoothSpec] = &[
     },
 ];
 
-pub const CLUB_VENUES: &[ClubVenue] = &[ClubVenue {
-    id: "jack_of_hearts",
-    name: "The Jack of Hearts",
-    arch_key: JACK_OF_HEARTS_ARCH_KEY,
-    exterior_pos: Vec3::new(-676.60, 1231.90, 2.80),
-    interior_radius_m: 48.0,
-    lap_dance_usd: 150,
-    vip_happy_ending_usd: 400,
-    upsell_bonus_usd: 250,
-    main_floor_ped_z: Some(3.38),
-    stage_zones: JACK_OF_HEARTS_STAGE_ZONES,
-    stage_poles: JACK_OF_HEARTS_STAGE_POLES,
-    vip_booths: JACK_OF_HEARTS_VIP_BOOTHS,
-}];
+
+pub const CLUB_VENUES: &[ClubVenue] = &[
+    ClubVenue {
+        id: "jack_of_hearts",
+        name: "The Jack of Hearts",
+        arch_key: JACK_OF_HEARTS_ARCH_KEY,
+        exterior_pos: Vec3::new(-676.60, 1231.90, 2.80),
+        interior_radius_m: 48.0,
+        lap_dance_usd: 150,
+        vip_happy_ending_usd: 400,
+        upsell_bonus_usd: 250,
+        main_floor_ped_z: Some(3.38),
+        stage_zones: JACK_OF_HEARTS_STAGE_ZONES,
+        stage_poles: JACK_OF_HEARTS_STAGE_POLES,
+        vip_booths: JACK_OF_HEARTS_VIP_BOOTHS,
+    },
+    ClubVenue {
+        id: "delights_cabaret",
+        name: "Delights Cabaret",
+        arch_key: DELIGHTS_ARCH_KEY,
+
+        // Currently unused by strict arch-key venue detection.
+        // Populate when the exterior reference is mapped.
+        exterior_pos: Vec3::new(0.0, 0.0, 0.0),
+        interior_radius_m: 48.0,
+
+        // Temporary test values copied from Jack of Hearts.
+        lap_dance_usd: 50,
+        vip_happy_ending_usd: 275,
+        upsell_bonus_usd: 150,
+
+        // Let the existing code estimate the main floor from live patrons.
+        main_floor_ped_z: None,
+
+        // Initial automatic stage-dancer detection.
+        stage_zones: &[],
+
+        // Populate from live stage dancers during clock-in.
+        stage_poles: &[],
+
+        // Leave booth selection to the existing generic furniture scanner.
+        vip_booths: &[],
+    },
+];
 
 const PED_STANDING_HALF_HEIGHT: f32 = 0.965;
 const PATRON_OFFER_RANGE_M: f32 = 2.85;
@@ -2433,7 +2466,13 @@ pub fn tick_frame(game_foreground: bool, game_paused: bool, scene_active: bool) 
                     st.phase = ClubPhase::ClockInModal;
                     crate::native_ui::open_club_clockin_modal(venue.name);
                 }
-                set_desired_prompts(&mut st, Some("Clock In at Jack of Hearts"), None, None);
+
+                let clockin_prompt = match venue.id {
+                    "delights_cabaret" => "Clock In at Delights Cabaret",
+                    _ => "Clock In at Jack of Hearts",
+                };
+
+                set_desired_prompts(&mut st, Some(clockin_prompt), None, None);
             }
         }
         ClubPhase::ClockInModal
