@@ -2027,7 +2027,8 @@ pub fn set_stage(
         }
     }
     st.blend_duration = if crossfade {
-        (0.35 + max_root_jump * 0.45).clamp(0.35, 0.90)
+        // Near-instant: just enough to hide the pop, a touch longer for big lying<->standing moves.
+        (0.15 + max_root_jump * 0.10).clamp(0.15, 0.25)
     } else {
         0.35
     };

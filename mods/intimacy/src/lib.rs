@@ -171,7 +171,17 @@ static NUDGE_MODE: AtomicU8 = AtomicU8::new(2);
 
 fn scene_toast(title: &str, body: &str, duration_secs: f32) {
     if SCENE_TOASTS.load(Ordering::Relaxed) {
-        undress::request_toast(title, body, duration_secs);
+        undress::request_replacing_toast(title, body, duration_secs);
+    }
+}
+
+/// Speed picked by hand during this scene (`f32` bits, `0` = none): kept across positions and packs.
+static USER_SPEED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+fn chosen_speed(stage_default: f32) -> f32 {
+    match USER_SPEED.load(Ordering::Relaxed) {
+        0 => stage_default,
+        bits => f32::from_bits(bits),
     }
 }
 
@@ -885,6 +895,7 @@ fn start_scene(
     };
     undress::sync_pov_hide_upper(actor0, camera::should_hide_actor0_upper_for_pov());
 
+    let speed = chosen_speed(speed);
     SELECTED_STAGE.store(0, Ordering::Relaxed);
     NUDGE_MODE.store(2, Ordering::Relaxed);
     PENDING_USER_EXIT_AT_MS.store(0, Ordering::Release);
@@ -1143,6 +1154,7 @@ fn switch_stage(delta: isize) {
         car_constraint,
         true,
     ) {
+        let speed = chosen_speed(speed);
         let crossed_pack = new_pack_idx != pack_idx;
         if crossed_pack {
             SELECTED_PACK.store(new_pack_idx, Ordering::Relaxed);
@@ -1224,6 +1236,7 @@ fn stop_scene(reason: &str) {
     if !was_active {
         return;
     }
+    USER_SPEED.store(0, Ordering::Relaxed);
     skeleton::clear();
     face::clear();
     audio::request_stop_scene_audio();
@@ -1891,6 +1904,7 @@ fn tick_frame() {
     {
         if let Ok(mut s) = SESSION.lock() {
             s.speed = (s.speed + 0.2).clamp(0.4, 2.5);
+            USER_SPEED.store(s.speed.to_bits(), Ordering::Relaxed);
             audio::update_speed(s.speed);
             face::update_speed(s.speed);
             scene_toast("INTIMACY", &format!("Speed: {:.1}x", s.speed), 2.0);
@@ -1901,6 +1915,7 @@ fn tick_frame() {
     {
         if let Ok(mut s) = SESSION.lock() {
             s.speed = (s.speed - 0.2).clamp(0.4, 2.5);
+            USER_SPEED.store(s.speed.to_bits(), Ordering::Relaxed);
             audio::update_speed(s.speed);
             face::update_speed(s.speed);
             scene_toast("INTIMACY", &format!("Speed: {:.1}x", s.speed), 2.0);

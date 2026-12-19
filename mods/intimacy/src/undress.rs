@@ -26,7 +26,7 @@ use crate::rva::{
     RVA_COMP_MUL, RVA_COMP_POOL, RVA_COMP_TABLE, RVA_LOCK, RVA_NATIVES_LOCK, RVA_PED_COMP_IS_REQ_MODE, RVA_PED_POOL,
     RVA_UNLOCK, base, clear_ped_tasks_immediately_locked, dismiss_modal_dialog_locked, entity_world_pos,
     for_each_live_object, freeze_entity_locked, freeze_vehicle_locked, is_jason_ped, is_lucia_ped, is_mandy_ped, is_object_live,
-    is_ped_live, is_valid_ptr, item_def_exists, ped_model_number, post_feed_toast_locked, post_modal_dialog_locked,
+    is_ped_live, is_valid_ptr, item_def_exists, ped_model_number, dismiss_feed_toast_locked, post_feed_toast_locked, post_modal_dialog_locked,
     preload_male_nude_files, preload_mandy_nude_files, rd, set_entity_collision_locked, set_entity_coords_locked,
     set_object_visible_locked,
 };
@@ -769,10 +769,15 @@ struct LockedActor {
     clear_tasks: bool,
 }
 
+/// Feed handle of the last replacing toast (`0` = none).
+static LAST_REPLACING_TOAST: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
 struct ToastMsg {
     title: CString,
     body: CString,
     duration: f32,
+    /// Takes the place of the previous replacing toast instead of lining up behind it.
+    replaces: bool,
 }
 
 struct DressState {
@@ -1406,13 +1411,25 @@ pub fn request_pole_unlock(ped: usize, exit_pos: Vec3, exit_yaw: f32) {
 
 /// Queues a native in-game Type 1 on-screen feed notification to display on the next script tick.
 pub fn request_toast(title: &str, body: &str, duration_secs: f32) {
+    push_toast(title, body, duration_secs, false);
+}
+
+/// Same as [`request_toast`], but cancels the previous replacing toast (shown or still waiting) first.
+pub fn request_replacing_toast(title: &str, body: &str, duration_secs: f32) {
+    push_toast(title, body, duration_secs, true);
+}
+
+fn push_toast(title: &str, body: &str, duration_secs: f32, replaces: bool) {
     let Ok(t) = CString::new(title.replace('\0', "")) else { return };
     let Ok(b) = CString::new(body.replace('\0', "")) else { return };
     let Ok(mut st) = STATE.lock() else { return };
+    if replaces {
+        st.toasts.retain(|t| !t.replaces);
+    }
     if st.toasts.len() >= 4 {
         st.toasts.pop_front();
     }
-    st.toasts.push_back(ToastMsg { title: t, body: b, duration: duration_secs });
+    st.toasts.push_back(ToastMsg { title: t, body: b, duration: duration_secs, replaces });
     HAS_WORK.store(true, Ordering::Release);
 }
 
@@ -2266,8 +2283,17 @@ fn pump_one_locked(now_ms: u64, allow_entity_cmds: bool) {
 
     // 2) Drain queued the Xbox title native Type 1 feed toasts and Channel 7 native modal choice dialogs.
     for msg in toasts {
-        let ok = unsafe { post_feed_toast_locked(&msg.title, &msg.body, msg.duration) };
-        if !ok {
+        if msg.replaces {
+            let old = LAST_REPLACING_TOAST.swap(0, Ordering::Relaxed);
+            if old != 0 {
+                unsafe { dismiss_feed_toast_locked(old) };
+            }
+        }
+        let handle = unsafe { post_feed_toast_locked(&msg.title, &msg.body, msg.duration) };
+        if msg.replaces {
+            LAST_REPLACING_TOAST.store(handle, Ordering::Relaxed);
+        }
+        if handle == 0 {
             tracing::debug!("intimacy: feed toast skipped (feed system not initialized yet)");
         }
     }
