@@ -161,6 +161,8 @@ pub const PLAYER_SAFEHOUSE_ZONES: &[(&str, [f32; 3], f32)] = &[
     ("Starlet Motel Safehouse", [-5345.00, 3454.00, 65.80], 45.0),
     ("Billionaire Penthouse Safehouse", [0.47, -943.63, 183.33], 45.0),
     ("Crosstown Story Apartment (nm16)", [-475.00, 1232.06, 11.10], 28.0),
+    // Room floor seen in play (elevator foyer at (1994.3, 1583.8, 25.7)); the lobby zone stops at z 19.6.
+    ("The Y Hotel Safehouse (Room Floor)", [2003.00, 1592.00, 25.80], 30.0),
 ];
 
 /// Exact 64-bit `CInteriorProxy[+0x00]` keys of player/story safehouses verified in `the Xbox title\levels.rpf`.
@@ -229,7 +231,7 @@ pub fn is_in_any_safehouse(pos: Vec3) -> bool {
     false
 }
 
-/// Live-engine safehouse check combining the 15 static `PLAYER_SAFEHOUSE_ZONES` with live
+/// Live-engine safehouse check combining the 16 static `PLAYER_SAFEHOUSE_ZONES` with live
 /// `CInteriorProxy` archetype matching against all 7 `KNOWN_SAFEHOUSE_ARCH_KEYS`.
 pub fn is_in_any_safehouse_live(pos: Vec3) -> bool {
     if is_in_any_safehouse(pos) {
@@ -241,9 +243,44 @@ pub fn is_in_any_safehouse_live(pos: Vec3) -> bool {
             if is_known_safehouse_arch_key(arch_key) {
                 return true;
             }
+            // Indoors on any floor of a home's building (hotel rooms, penthouse, apartments): the
+            // zone heights only cover one floor, but outdoors never gets here, so the street under a
+            // penthouse still isn't home.
+            if inside_home_building_area(pos) {
+                return true;
+            }
+            // Logged once per interior, so a home the list misses can be added from the log.
+            if LAST_UNKNOWN_INTERIOR.swap(arch_key, Ordering::Relaxed) != arch_key {
+                tracing::info!(
+                    "intimacy/bootycall: interior {arch_key:#018x} at ({:.1},{:.1},{:.1}) is not a known safehouse",
+                    pos.x,
+                    pos.y,
+                    pos.z
+                );
+            }
         }
     }
     false
+}
+
+/// `pos` is within a safehouse zone's radius, at any height.
+fn inside_home_building_area(pos: Vec3) -> bool {
+    PLAYER_SAFEHOUSE_ZONES.iter().any(|&(_, c, rad)| {
+        let (dx, dy) = (pos.x - c[0], pos.y - c[1]);
+        dx * dx + dy * dy <= rad * rad
+    })
+}
+
+static LAST_UNKNOWN_INTERIOR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(test)]
+#[test]
+fn y_hotel_room_floor_counts_as_home() {
+    assert!(is_in_any_safehouse(Vec3::new(2001.7, 1598.4, 25.8)));
+    assert!(is_in_any_safehouse(Vec3::new(1994.3, 1583.8, 25.7)));
+    // Any floor of the penthouse tower counts once indoors; far away never does.
+    assert!(inside_home_building_area(Vec3::new(0.47, -943.63, 120.0)));
+    assert!(!inside_home_building_area(Vec3::new(300.0, -943.63, 120.0)));
 }
 
 #[inline]
@@ -273,7 +310,7 @@ pub enum SpawnMode {
 }
 
 /// Pure helper selecting Mode A (pickup at companion's spot) vs Mode B (walk up at the player's
-/// safehouse) across all 15 verified Leonida `PLAYER_SAFEHOUSE_ZONES` with vertical floor guard.
+/// safehouse) across all 16 verified Leonida `PLAYER_SAFEHOUSE_ZONES` with vertical floor guard.
 pub fn select_spawn_mode(player_pos: Vec3) -> SpawnMode {
     if is_near_key_lento_crib(player_pos) {
         return SpawnMode::WalkUpAtJasonsCrib;
@@ -289,7 +326,7 @@ pub fn select_spawn_mode(player_pos: Vec3) -> SpawnMode {
     SpawnMode::PickupAtMandyHouse
 }
 
-/// Live-engine Mode A vs Mode B selector (covers all 15 `PLAYER_SAFEHOUSE_ZONES` plus any live
+/// Live-engine Mode A vs Mode B selector (covers all 16 `PLAYER_SAFEHOUSE_ZONES` plus any live
 /// `CInteriorProxy` matching `KNOWN_SAFEHOUSE_ARCH_KEYS`).
 pub fn select_spawn_mode_live(player_pos: Vec3) -> SpawnMode {
     if select_spawn_mode(player_pos) == SpawnMode::WalkUpAtJasonsCrib || is_in_any_safehouse_live(player_pos) {
@@ -3630,8 +3667,8 @@ mod tests {
         assert_eq!(select_spawn_mode(JASON_CRIB_EAST_DRIVEWAY), SpawnMode::WalkUpAtJasonsCrib);
         assert_eq!(select_spawn_mode(MANDY_HOUSE_PICKUP_POS), SpawnMode::PickupAtMandyHouse);
         assert_eq!(select_spawn_mode(Vec3::new(0.0, 0.0, 5.0)), SpawnMode::PickupAtMandyHouse);
-        // Mode B walk-up works across all 15 verified Leonida safehouse zones.
-        assert_eq!(PLAYER_SAFEHOUSE_ZONES.len(), 15);
+        // Mode B walk-up works across all 16 verified Leonida safehouse zones.
+        assert_eq!(PLAYER_SAFEHOUSE_ZONES.len(), 16);
         for &(name, c, _) in PLAYER_SAFEHOUSE_ZONES {
             let pos = Vec3::new(c[0], c[1], c[2]);
             assert!(
