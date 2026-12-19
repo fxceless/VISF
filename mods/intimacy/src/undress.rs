@@ -1436,8 +1436,9 @@ pub fn request_pole_unlock(ped: usize, exit_pos: Vec3, exit_yaw: f32) {
 }
 
 /// Queues a native in-game Type 1 on-screen feed notification to display on the next script tick.
+/// Every mod message replaces the one before it straight away instead of waiting in line.
 pub fn request_toast(title: &str, body: &str, duration_secs: f32) {
-    push_toast(title, body, duration_secs, false);
+    push_toast(title, body, duration_secs, true);
 }
 
 /// Same as [`request_toast`], but cancels the previous replacing toast (shown or still waiting) first.

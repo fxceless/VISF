@@ -35,7 +35,7 @@ use crate::rva::{
     entity_world_pos, entity_yaw, for_each_live_ped, get_anim_clip_locked, get_interior_at_coords,
     has_anim_dict_loaded_locked, interior_proxy_info, is_cellphone_active, is_jason_ped, is_lucia_ped, is_mandy_ped,
     is_on_mission, is_ped_dead_or_dying, is_ped_female_human, is_ped_live, local_player_ped, ped_current_vehicle,
-    request_anim_dict_locked, task_scripted_anim_locked, task_turn_ped_to_face_entity_locked,
+    request_anim_dict_locked, set_ped_blocking_non_temp_events_locked, task_scripted_anim_locked, task_turn_ped_to_face_entity_locked,
     task_wander_standard_locked,
 };
 
@@ -209,16 +209,18 @@ const CHAT_LINES: &[ChatLine] = &[
 
 /// Interest she needs for a yes; at 0 it's a final no.
 const CHAT_INTEREST_GOAL: u8 = 4;
-const CHAT_REFACE_MS: u64 = 3_500;
+const CHAT_REFACE_MS: u64 = 1_500;
 
 const FLIRT_MAX_DIST_M: f32 = 3.2;
 const FLIRT_MAX_DZ_M: f32 = 1.8;
 const FLIRT_MIN_FACING_DOT: f32 = 0.25;
 const FLIRT_ABORT_DIST_M: f32 = 6.5;
 const REJECT_COOLDOWN_MS: u64 = 180_000; // 3 minutes per rejected ped handle
-const REACTION_ACCEPT_DURATION_MS: u64 = 1_800;
-/// When her photo is taken after she says yes (she has turned to Jason by then).
-const PHOTO_AT_MS: u64 = 600;
+const REACTION_ACCEPT_DURATION_MS: u64 = 3_200;
+/// When her photo is taken after she says yes: she stands still, turned to Jason, by then.
+const PHOTO_AT_MS: u64 = 900;
+/// Her happy gesture waits until the photo is done.
+const ACCEPT_ANIM_AT_MS: u64 = 2_100;
 const REACTION_REJECT_DURATION_MS: u64 = 2_400;
 const SCAN_INTERVAL_MS: u64 = 180;
 
@@ -527,6 +529,8 @@ struct FlirtState {
     target_anim: Option<PendingAnim>,
     photo_taken: bool,
     chat: Option<Chat>,
+    /// Her yes gesture, held back until after the photo.
+    accept_anim: Option<PendingAnim>,
     last_face_ms: u64,
     cooldowns: CooldownList,
 }
@@ -551,6 +555,7 @@ impl FlirtState {
             target_anim: None,
             photo_taken: false,
             chat: None,
+            accept_anim: None,
             last_face_ms: 0,
             cooldowns: CooldownList::new(),
         }
@@ -755,7 +760,13 @@ fn finish_cleanup_locked(st: &mut FlirtState, clear_protection: bool) {
     st.prompt_visible = false;
     if clear_protection {
         crate::undress::set_protected_companion_ped(0);
+        if is_ped_live(st.target_ped) {
+            unsafe {
+                let _ = set_ped_blocking_non_temp_events_locked(st.target_ped, false);
+            }
+        }
     }
+    st.accept_anim = None;
     if matches!(st.phase, FlirtPhase::Choosing { .. }) {
         crate::native_ui::dismiss_kitchen_choice_modal();
     }
@@ -825,6 +836,8 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
         st.prompt_visible = false;
         crate::undress::set_protected_companion_ped(target);
         unsafe {
+            // She ignores fire, gunshots, police and the rest while they talk.
+            let _ = set_ped_blocking_non_temp_events_locked(target, true);
             clear_ped_tasks_real_locked(target);
             let _ = task_turn_ped_to_face_entity_locked(player, target, 2500);
             let _ = task_turn_ped_to_face_entity_locked(target, player, 4000);
@@ -896,7 +909,13 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
 
         if accepted {
             let (f_dict, f_clip) = FEMALE_ACCEPT_CLIPS[(roll as usize) % FEMALE_ACCEPT_CLIPS.len()];
-            st.target_anim = Some(PendingAnim::new(target, f_dict, f_clip));
+            // Stand still and face Jason for the photo; the happy gesture comes after it.
+            st.target_anim = None;
+            st.accept_anim = Some(PendingAnim::new(target, f_dict, f_clip));
+            unsafe {
+                clear_ped_tasks_real_locked(target);
+                let _ = task_turn_ped_to_face_entity_locked(target, player, 3000);
+            }
             crate::audio::request_ambient_speech(target, &[CTX_GREET_FRIENDLY]);
             let pool = if is_club { CLUB_ACCEPT_TOASTS } else { STREET_ACCEPT_TOASTS };
             let msg = pool[(roll as usize) % pool.len()];
@@ -998,6 +1017,11 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
             unsafe {
                 pump_anim_req_locked(&mut st.jason_anim);
                 pump_anim_req_locked(&mut st.target_anim);
+            }
+            if accepted && st.photo_taken && now_ms.saturating_sub(started_ms) >= ACCEPT_ANIM_AT_MS {
+                if let Some(a) = st.accept_anim.take() {
+                    st.target_anim = Some(a);
+                }
             }
             if accepted && !st.photo_taken && now_ms.saturating_sub(started_ms) >= PHOTO_AT_MS {
                 st.photo_taken = true;

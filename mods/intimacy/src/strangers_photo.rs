@@ -20,7 +20,7 @@ pub const SLOT_LEN: usize = 2 + 5 * 5 + RAW_LEN + 4;
 const MAX_HOLD_MS: u64 = 1_100;
 /// Wait before the grab so frames drawn with the close-up camera have reached the screen.
 const SETTLE_MS: u64 = 380;
-const FOV: f32 = 40.0;
+const FOV: f32 = 45.0;
 
 static PED: AtomicUsize = AtomicUsize::new(0);
 static STARTED_MS: AtomicU64 = AtomicU64::new(0);
@@ -85,20 +85,26 @@ pub fn camera() -> Option<(Vec3, Vec3, f32)> {
     let head_tag = crate::math::joaat32("SKEL_Head");
     let head = entity_bone_world_pos(ped, head_tag)?;
     let jason = entity_bone_world_pos(local_player_ped()?, head_tag)?;
-    let (pos, at) = frame_face(head, jason)?;
+    let (pos, at) = frame_body(head, jason)?;
     Some((pos, at, FOV))
 }
 
-/// She faces him, so the camera goes on the line between them, in front of his face.
-fn frame_face(head: Vec3, viewer: Vec3) -> Option<(Vec3, Vec3)> {
+/// How far from her the camera stands so head to feet fit the 1:2 crop (80 % of the screen height).
+const BODY_DIST: f32 = 3.3;
+/// The camera swings this far off the line to Jason, so he isn't standing in the picture.
+const SIDE_ANGLE: f32 = 0.75;
+
+/// Whole-body photo: she faces him, the camera stands a bit to his side, level with her middle.
+fn frame_body(head: Vec3, viewer: Vec3) -> Option<(Vec3, Vec3)> {
     let flat = Vec3::new(viewer.x - head.x, viewer.y - head.y, 0.0);
     let d = flat.len_sq().sqrt();
     if !(0.3..=8.0).contains(&d) {
         return None;
     }
-    let centre = head.add(Vec3::new(0.0, 0.0, 0.03));
-    let dist = (d - 0.22).clamp(0.45, 0.85);
-    Some((centre.add(flat.scale(dist / d)), centre))
+    let dir = flat.scale(1.0 / d).rotate_z(SIDE_ANGLE);
+    // From the top of her head down to her feet, about 1.8 m; the centre is a little below her chest.
+    let centre = head.add(Vec3::new(0.0, 0.0, -0.78));
+    Some((centre.add(dir.scale(BODY_DIST)).add(Vec3::new(0.0, 0.0, 0.25)), centre))
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -515,11 +521,17 @@ mod tests {
     }
 
     #[test]
-    fn close_up_stays_between_the_two_faces() {
+    fn whole_body_fits_and_jason_is_out_of_the_way() {
         let (her, him) = (Vec3::new(0.0, 0.0, 1.6), Vec3::new(0.0, 1.5, 1.8));
-        let (pos, at) = frame_face(her, him).unwrap();
-        assert!(pos.y > 0.4 && pos.y < 1.3 && (pos.z - at.z).abs() < 1e-4);
-        assert!(frame_face(her, her).is_none());
+        let (pos, at) = frame_body(her, him).unwrap();
+        // Head (+0.15) to feet (-1.65 from the head bone) inside the crop: 80 % of a 45 degree view.
+        let half = (pos.sub(at).len_sq().sqrt()) * (22.5f32.to_radians().tan() * 0.8);
+        assert!(at.z + half > her.z + 0.15 && at.z - half < her.z - 1.65, "half height {half}");
+        // In front of her, and well to the side of where Jason stands.
+        assert!(pos.y > 1.5);
+        let side = (pos.x * 1.5 - 0.0) / pos.sub(at).len_sq().sqrt();
+        assert!(side.abs() > 0.5, "camera off Jason's line ({side})");
+        assert!(frame_body(her, her).is_none());
     }
 
     #[test]
