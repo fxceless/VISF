@@ -1,6 +1,6 @@
 # VISF — VI Sex Framework (WIP)
 
-> **Work In Progress (WIP):** VISF is under active development. The current release supports **BOTH playable protagonists (Jason & Lucia — including Jason ↔ Lucia mutual intimacy & Character-Swapped Mandy & Vicki)**, the **Native Jack of Hearts Strip Club Job** (clock-in, solid stage unlock, real brass pole snapping with 9 grounded pole moves, off-stage tipping patrons, and fade-to-black 2F VIP booth private dances + VISF happy endings), **Club & Street Flirting ("Rizz")** with native rejection odds, **Real Crib Furniture** across **15 safehouses** (beds, couches, chairs, tables, and kitchen counters), **Public & Alley Walls** anywhere in Leonida, **Parked Car Sex & Open Pickup Truck Beds**, **Pester** (**50 women** with AI portraits for Jason / 12 men for Lucia), **Fappages** (10 female escorts for Jason / 10 male escorts for Lucia), **Contacts & WhatUp!** (Mandy & Lucia for Jason / 6 story males for Lucia), and **135 paired animations across 14 drop-in `.panim` packs**. **More partners, story hooks, animation packs, and customization options will be added in future updates.**
+> **Work In Progress (WIP):** VISF is under active development. The current release supports **BOTH playable protagonists (Jason & Lucia — including Jason ↔ Lucia mutual intimacy & Character-Swapped Mandy & Vicki)**, the **Native Jack of Hearts Strip Club Job** (clock-in, solid stage unlock, real brass pole snapping with 9 grounded pole moves, off-stage tipping patrons, and fade-to-black 2F VIP booth private dances + VISF happy endings) and experimental **Delights Cabaret support** (venue detection, venue-specific clock-in, pole interactions across all three stage areas, standard lap dances, and VIP Happy Ending scene startup; relocation into the Private VIP room is still pending), **Club & Street Flirting ("Rizz")** with native rejection odds, **Real Crib Furniture** across **15 safehouses** (beds, couches, chairs, tables, and kitchen counters), **Public & Alley Walls** anywhere in Leonida, **Parked Car Sex & Open Pickup Truck Beds**, **Pester** (**50 women** with AI portraits for Jason / 12 men for Lucia), **Fappages** (10 female escorts for Jason / 10 male escorts for Lucia), **Contacts & WhatUp!** (Mandy & Lucia for Jason / 6 story males for Lucia), and **135 paired animations across 14 drop-in `.panim` packs**. **More partners, story hooks, animation packs, and customization options will be added in future updates.**
 >
 > **Compatibility Warning:** While VISF is in WIP, running it alongside other mods may potentially cause bugs or conflicts. If you run into unexpected behavior, test VISF standalone or disable other mods in **Pause Menu → Mod Settings**.
 
@@ -19,6 +19,9 @@
   - **Off-Stage Patrons & Native 3D Cash Tips:** Nearby male patrons gather around the stage perimeter (staying off the stage deck), cheer, toss native 3D `anm_paper` flying dollar bills, and credit real persisted cash tips straight into Lucia's wallet.
   - **Private Dances & VISF Happy Endings (2F VIP Booths):** Offer a **Private Dance** to any patron on shift for an immersive fade-to-black teleport to a real Jack of Hearts 2F VIP booth with seated patron, native lap-dance loop, optional **Happy Ending** upsell jumping straight into a full VISF paired scene, and a clean **`Leave Private Booth`** fade-back return to where you were last standing.
 
+- **Experimental Delights Cabaret Support (Lucia, Mandy & Vicki):**
+  - Adds Delights Cabaret as a second detected strip-club venue with venue-specific clock-in.
+  - Live testing confirms pole interactions across all three stage areas (approach each pole on foot once to initialize), standard lap dances, and VIP Happy Ending scene startup. The VIP Happy Ending currently runs at the interaction's starting location; relocation into the Private VIP room remains unfinished.
 - **Car Sex Refinements (Front Seat, Backseat & Car Hood):**
   - Fixed **Car Hood** alignment so Lucia positions cleanly on top of the vehicle hood, and re-calibrated seated driver placement and per-vehicle roof/windshield/backseat clearance so heads and limbs stay cleanly inside smaller cabins and backseats.
 
@@ -135,7 +138,7 @@ Both texture patches modify **only** specific unused/target chunks inside your o
 
 | Action | Keyboard | Controller |
 | --- | --- | --- |
-| Jack of Hearts Strip Club Shift (Clock In / Stage Pole / Private Dance / VIP Booth) | Native `CUiPrompt` (`E` / `G` / `B`) & Choice Modal | Native `CUiPrompt` (`Y` / `X` / `B`) & Choice Modal |
+| Jack of Hearts / Delights Cabaret Strip Club Shift (Clock In / Stage Pole / Private Dance / VIP) | Native `CUiPrompt` (`E` / `G` / `B`) & Choice Modal | Native `CUiPrompt` (`Y` / `X` / `B`) & Choice Modal |
 | Lucia Street Twerk (Attract Client) | `T` (on foot as Lucia/Mandy/Vicki) | `LB + D-Pad Down` |
 | Stripper Pole / Street Client Prompts | Native `CUiPrompt` (`E` / `G` / `B`) | Native `CUiPrompt` (`Y` / `X` / `B`) |
 | Open Pester / Fappages / WhatUp! | Phone controls (`Up` → select tile) | Phone controls (`D-Pad Up` → select tile) |
