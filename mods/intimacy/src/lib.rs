@@ -40,6 +40,8 @@ mod phone;
 mod prompt;
 mod rva;
 mod skeleton;
+mod strangers;
+mod strangers_photo;
 mod strip_club;
 mod undress;
 
@@ -582,7 +584,7 @@ pub(crate) fn now_ms() -> u64 {
     START_INSTANT.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
-fn game_is_foreground() -> bool {
+pub(crate) fn game_is_foreground() -> bool {
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.is_null() {
@@ -1461,6 +1463,13 @@ fn tick_frame() {
         && ((camera::enabled() && camera::mode() != camera::CamMode::Game) || kb_move_held))
         || pole_cam_orbit;
     mouse::set_capture(want_mouse);
+
+    if pester::is_strangers_deck_open()
+        && !game_paused
+        && (pad.pressed(gamepad::BTN_Y) || keys.pressed(0x2E)) // Y / Delete
+    {
+        pester::on_remove_pressed(now);
+    }
 
     let fappages_book_visible = !active && !game_paused && fappages::wants_book_prompt();
     let pester_match_visible = !active && !game_paused && pester::wants_match_message_prompt();

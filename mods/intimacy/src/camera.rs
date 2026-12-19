@@ -828,6 +828,12 @@ fn pov_look(pos: Vec3, tgt: Vec3, fov: f32, ayaw: f32) -> (Vec3, f32) {
 
 /// Detour of `camManager::PropagateFrame(camFrame*)`.
 pub extern "C" fn hook_propagate_frame(frame: usize) {
+    if !ACTIVE.load(Ordering::Acquire)
+        && is_valid_ptr(frame)
+        && let Some((pos, at, fov)) = crate::strangers_photo::camera()
+    {
+        unsafe { write_cam_frame(frame, pos, at, fov, 0.06) };
+    }
     if is_valid_ptr(frame) {
         let active = ACTIVE.load(Ordering::Acquire);
         let m = mode();

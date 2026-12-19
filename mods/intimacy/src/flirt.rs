@@ -127,6 +127,8 @@ const FLIRT_MIN_FACING_DOT: f32 = 0.25;
 const FLIRT_ABORT_DIST_M: f32 = 6.5;
 const REJECT_COOLDOWN_MS: u64 = 180_000; // 3 minutes per rejected ped handle
 const REACTION_ACCEPT_DURATION_MS: u64 = 1_800;
+/// When her photo is taken after she says yes (she has turned to Jason by then).
+const PHOTO_AT_MS: u64 = 600;
 const REACTION_REJECT_DURATION_MS: u64 = 2_400;
 const SCAN_INTERVAL_MS: u64 = 180;
 
@@ -371,6 +373,7 @@ struct FlirtState {
     roll_counter: u64,
     jason_anim: Option<PendingAnim>,
     target_anim: Option<PendingAnim>,
+    photo_taken: bool,
     cooldowns: CooldownList,
 }
 
@@ -392,6 +395,7 @@ impl FlirtState {
             roll_counter: 0,
             jason_anim: None,
             target_anim: None,
+            photo_taken: false,
             cooldowns: CooldownList::new(),
         }
     }
@@ -759,6 +763,7 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
         tracing::info!(
             "intimacy/flirt: roll={roll} vs chance={chance}% ({diff:?}, is_club={is_club}, approach={approach:?}) -> accepted={accepted} (ped={target:#x})"
         );
+        st.photo_taken = false;
         st.phase = FlirtPhase::Reacting { accepted, started_ms: now_ms };
         return;
     }
@@ -795,6 +800,10 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
             unsafe {
                 pump_anim_req_locked(&mut st.jason_anim);
                 pump_anim_req_locked(&mut st.target_anim);
+            }
+            if accepted && !st.photo_taken && now_ms.saturating_sub(started_ms) >= PHOTO_AT_MS {
+                st.photo_taken = true;
+                crate::strangers_photo::start(st.target_ped);
             }
             let dur = if accepted { REACTION_ACCEPT_DURATION_MS } else { REACTION_REJECT_DURATION_MS };
             if now_ms.saturating_sub(started_ms) >= dur {
