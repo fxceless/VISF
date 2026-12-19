@@ -1154,6 +1154,7 @@ fn switch_stage(delta: isize) {
         car_constraint,
         true,
     ) {
+        camera::recenter_pov();
         let speed = chosen_speed(speed);
         let crossed_pack = new_pack_idx != pack_idx;
         if crossed_pack {
@@ -1457,7 +1458,7 @@ fn tick_frame() {
     let want_mouse = (foreground
         && active
         && !game_paused
-        && ((camera::enabled() && camera::mode() == camera::CamMode::Orbit) || kb_move_held))
+        && ((camera::enabled() && camera::mode() != camera::CamMode::Game) || kb_move_held))
         || pole_cam_orbit;
     mouse::set_capture(want_mouse);
 
@@ -1974,16 +1975,19 @@ fn tick_frame() {
     // Drain raw mouse deltas once so orbit camera & optional `kb_move_mod` never fight over them.
     let (mdx, mdy, mwheel) = if want_mouse { mouse::take_deltas() } else { (0, 0, 0) };
 
-    // Orbit camera: Mouse move + Mouse Wheel zoom, I/J/K/L + O/P keys, and Controller Right Stick + LT/RT
+    // Scene cameras (orbit, both POVs, close-up): Mouse move + Mouse Wheel zoom, I/J/K/L + O/P keys, and Controller Right Stick + LT/RT
     let mut dyaw = 0.0f32;
     let mut dpitch = 0.0f32;
     let mut ddist = 0.0f32;
-    if want_mouse && !kb_move_held && camera::enabled() && camera::mode() == camera::CamMode::Orbit {
+    let mut mouse_yaw = 0.0f32;
+    let mut mouse_pitch = 0.0f32;
+    let cam_mode = camera::mode();
+    if want_mouse && !kb_move_held && camera::enabled() && cam_mode != camera::CamMode::Game {
         if mdx != 0 {
-            dyaw += (mdx as f32) * 0.0045;
+            mouse_yaw = (mdx as f32) * 0.0045;
         }
         if mdy != 0 {
-            dpitch += (mdy as f32) * 0.0038;
+            mouse_pitch = (mdy as f32) * 0.0038;
         }
         if mwheel != 0 && !wheel_consumed {
             // Scroll up (+120) zooms in (-dist), scroll down (-120) zooms out (+dist).
@@ -2000,7 +2004,7 @@ fn tick_frame() {
     }
     if pad.connected()
         && !binds.any_action_mod_held(&pad)
-        && camera::mode() == camera::CamMode::Orbit
+        && cam_mode != camera::CamMode::Game
     {
         let (rx, ry) = pad.right_stick();
         let (lt, rt) = pad.triggers();
@@ -2008,8 +2012,19 @@ fn tick_frame() {
         dpitch += ry * 1.4 * dt;
         ddist += (lt - rt) * 1.6 * dt;
     }
-    if dyaw != 0.0 || dpitch != 0.0 || ddist != 0.0 {
-        camera::adjust_orbit(dyaw, dpitch, ddist);
+    if dyaw != 0.0 || dpitch != 0.0 || ddist != 0.0 || mouse_yaw != 0.0 || mouse_pitch != 0.0 {
+        match cam_mode {
+            // Looking from the eyes: up is up, and half the orbit camera's mouse speed.
+            camera::CamMode::Actor0Pov | camera::CamMode::Actor1Pov => {
+                camera::adjust_pov(dyaw + mouse_yaw * 0.5, dpitch - mouse_pitch * 0.5, ddist * 25.0);
+            }
+            camera::CamMode::CinematicSide => {
+                camera::adjust_closeup(dyaw + mouse_yaw, dpitch + mouse_pitch, ddist * 0.7);
+            }
+            camera::CamMode::Orbit | camera::CamMode::Game => {
+                camera::adjust_orbit(dyaw + mouse_yaw, dpitch + mouse_pitch, ddist);
+            }
+        }
     }
 
     // Whole-scene positioning on KB+M: Hold `kb_move_mod` + WASD (move), E/Space (up), Q/C (down), Mouse X (rotate).
