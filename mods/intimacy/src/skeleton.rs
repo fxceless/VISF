@@ -2140,44 +2140,12 @@ pub fn nudge_scene(dxyz_world: Vec3, dyaw: f32, reset: bool) -> Option<(Vec3, f3
         st.scene_offset = Vec3::ZERO;
         st.scene_yaw_offset = 0.0;
     } else {
-        // Respect world walls & solid furniture when sliding the scene horizontally (`RB + Stick` / Numpad):
-        // probe at waist/hip height with a small clearance margin, falling back to axis-sliding on contact.
-        let mut step_xy = Vec3::new(dxyz_world.x, dxyz_world.y, 0.0);
-        if step_xy.x != 0.0 || step_xy.y != 0.0 {
-            let probe_z = st.anchor.z + st.stage_lift_z - 0.25;
-            let cur_xy = Vec3::new(st.anchor.x, st.anchor.y, probe_z);
-            let blocked = |dx: f32, dy: f32| -> bool {
-                let len = (dx * dx + dy * dy).sqrt();
-                if len < 1e-4 {
-                    return false;
-                }
-                let margin = 0.35;
-                let ex = cur_xy.x + dx + (dx / len) * margin;
-                let ey = cur_xy.y + dy + (dy / len) * margin;
-                crate::rva::probe_world_ray(
-                    cur_xy,
-                    Vec3::new(ex, ey, probe_z),
-                    crate::rva::WORLD_PROBE_FLAGS_MAP_AND_PROPS,
-                )
-                .is_some()
-            };
-            if blocked(step_xy.x, step_xy.y) {
-                let can_x = step_xy.x != 0.0 && !blocked(step_xy.x, 0.0);
-                let can_y = step_xy.y != 0.0 && !blocked(0.0, step_xy.y);
-                step_xy = Vec3::new(
-                    if can_x { step_xy.x } else { 0.0 },
-                    if can_y { step_xy.y } else { 0.0 },
-                    0.0,
-                );
-            }
+        // Free placement: no distance limit and no wall, furniture or floor blocking. The reset bind
+        // brings the couple back to where the scene started.
+        let next = st.scene_offset.add(dxyz_world);
+        if next.x.is_finite() && next.y.is_finite() && next.z.is_finite() {
+            st.scene_offset = next;
         }
-        let next = st.scene_offset.add(Vec3::new(step_xy.x, step_xy.y, dxyz_world.z));
-        st.scene_offset = Vec3::new(
-            next.x.clamp(-4.0, 4.0),
-            next.y.clamp(-4.0, 4.0),
-            // Floor guard: never let manual nudge push actors underground below `-0.20 m`.
-            next.z.clamp(-0.20, 2.5),
-        );
         let pi = std::f32::consts::PI;
         st.scene_yaw_offset = (st.scene_yaw_offset + dyaw + pi).rem_euclid(2.0 * pi) - pi;
     }
