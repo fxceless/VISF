@@ -4,6 +4,11 @@
 
 This fork expands VISF with experimental strip-club support and interactions for additional GTA VI venues.
 
+### Installation
+
+1. Follow the original author's [VISF installation instructions](https://github.com/fxceless/VISF#readme).
+2. After installation, replace `bbc_mods.dll` with the version included in this release.
+
 ## Added Venue Support
 
 ### Delights Cabaret
