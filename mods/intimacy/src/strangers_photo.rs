@@ -246,13 +246,14 @@ fn zlib_stored(data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Linear light to 8-bit, with the exposure set from the picture itself (the game may run in HDR).
-fn develop(lin: &[[f32; 3]]) -> Vec<[u8; 3]> {
+/// Linear light to 8-bit. `white` is normal white in the source; the exposure follows the picture only
+/// a little way from there, so a night shot stays a night shot.
+fn develop(lin: &[[f32; 3]], white: f32) -> Vec<[u8; 3]> {
     let mut l: Vec<f32> =
         lin.iter().step_by(7).map(|p| dot(p, &[0.2126, 0.7152, 0.0722])).filter(|v| v.is_finite()).collect();
     l.sort_by(f32::total_cmp);
     let p90 = l.get(l.len() * 9 / 10).copied().unwrap_or(1.0).max(1e-4);
-    let gain = (0.55 / p90).clamp(0.02, 6.0);
+    let gain = (0.55 / p90).clamp(0.6 / white, 2.2 / white);
     lin.iter()
         .map(|p| {
             p.map(|c| {
@@ -325,12 +326,14 @@ mod grab {
     use windows::Win32::Graphics::Dxgi::Common::*;
     use windows::Win32::Graphics::Dxgi::*;
     use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
     use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetForegroundWindow};
     use windows::core::Interface;
 
     /// Grabs the game's window once and returns the finished `W * H` portrait.
     pub fn portrait() -> Result<Vec<[u8; 3]>, String> {
         unsafe {
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let hwnd = GetForegroundWindow();
             let mut rc = RECT::default();
             GetClientRect(hwnd, &mut rc).map_err(|e| format!("window size: {e}"))?;
@@ -346,6 +349,8 @@ mod grab {
 
     pub unsafe fn region(want: RECT) -> Result<Vec<[u8; 3]>, String> {
         unsafe {
+            // Without this Windows refuses the float format on an HDR screen. Only this thread changes.
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let mid = ((want.left + want.right) / 2, (want.top + want.bottom) / 2);
             let factory: IDXGIFactory1 = CreateDXGIFactory1().map_err(why("factory"))?;
             let mut a = 0;
@@ -390,7 +395,12 @@ mod grab {
             let dup = output
                 .cast::<IDXGIOutput5>()
                 .and_then(|o5| o5.DuplicateOutput1(&dev, 0, &formats))
-                .or_else(|_| output.cast::<IDXGIOutput1>().and_then(|o1| o1.DuplicateOutput(&dev)))
+                .or_else(|e| {
+                    tracing::warn!("intimacy/strangers: HDR grab refused ({e}), using the plain one");
+                    #[cfg(test)]
+                    eprintln!("HDR grab refused: {e}");
+                    output.cast::<IDXGIOutput1>().and_then(|o1| o1.DuplicateOutput(&dev))
+                })
                 .map_err(why("screen grab"))?;
             for _ in 0..8 {
                 let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
@@ -409,6 +419,9 @@ mod grab {
                 let tex: ID3D11Texture2D = res.cast().map_err(why("frame"))?;
                 let mut td = D3D11_TEXTURE2D_DESC::default();
                 tex.GetDesc(&mut td);
+                tracing::info!("intimacy/strangers: grabbed {}x{} format {}", td.Width, td.Height, td.Format.0);
+                #[cfg(test)]
+                eprintln!("format {}", td.Format.0);
                 td.Usage = D3D11_USAGE_STAGING;
                 td.BindFlags = 0;
                 td.MiscFlags = 0;
@@ -441,7 +454,9 @@ mod grab {
                     Err(format!("picture format {}", td.Format.0))
                 };
                 ctx.Unmap(&staging, 0);
-                return out.map(|lin| super::develop(&lin));
+                // HDR desktops count 1.0 as 80 nits; games put normal white at roughly 300.
+                let white = if td.Format == DXGI_FORMAT_R16G16B16A16_FLOAT { 3.75 } else { 1.0 };
+                return out.map(|lin| super::develop(&lin, white));
             }
             Err("no new frame".into())
         }
@@ -505,6 +520,14 @@ mod tests {
         let (pos, at) = frame_face(her, him).unwrap();
         assert!(pos.y > 0.4 && pos.y < 1.3 && (pos.z - at.z).abs() < 1e-4);
         assert!(frame_face(her, her).is_none());
+    }
+
+    #[test]
+    fn exposure_keeps_dark_scenes_dark() {
+        let mid = |v: f32, white: f32| develop(&vec![[v; 3]; 700], white)[0][0];
+        assert!(mid(0.04, 3.75) < 60, "night stays dark");
+        assert!((150..220).contains(&mid(1.9, 3.75)), "daylight in HDR");
+        assert!((150..220).contains(&mid(0.5, 1.0)), "daylight in SDR");
     }
 
     /// Run by hand with `STRANGERS_TEST_FILE` (a copy of the picture file) and `STRANGERS_TEST_AT`
