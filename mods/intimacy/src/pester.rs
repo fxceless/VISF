@@ -1418,6 +1418,7 @@ static LUCIA_MODE: AtomicBool = AtomicBool::new(false);
 /// The app was last opened from the Strangers tile: cards and chats come from the saved strangers.
 static STRANGERS_MODE: AtomicBool = AtomicBool::new(false);
 static STRANGERS_TILE_FOCUSED: AtomicBool = AtomicBool::new(false);
+static REMOVE_ARMED_CARD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
 static REMOVE_ARMED_MS: AtomicU64 = AtomicU64::new(0);
 
 #[inline]
@@ -2027,12 +2028,20 @@ pub fn on_remove_pressed(now_ms: u64) {
     if list[idx].model_key == 0 {
         return;
     }
+    // Second press within 4 s on the same card removes her; then it starts over, so one
+    // confirmation never removes more than one person.
     let armed = REMOVE_ARMED_MS.swap(now_ms, Ordering::AcqRel);
-    if armed == 0 || now_ms.saturating_sub(armed) > 4_000 {
+    let armed_card = REMOVE_ARMED_CARD.swap(idx, Ordering::AcqRel);
+    if armed == 0 || now_ms.saturating_sub(armed) > 4_000 || armed_card != idx || now_ms.saturating_sub(armed) < 250 {
+        if armed != 0 && now_ms.saturating_sub(armed) < 250 && armed_card == idx {
+            REMOVE_ARMED_MS.store(armed, Ordering::Release); // key repeat: ignore
+            return;
+        }
         let text = format!("Press it again to remove {}.", list[idx].display_name);
         crate::undress::request_toast("STRANGERS", &text, 3.5);
         return;
     }
+    REMOVE_ARMED_MS.store(0, Ordering::Release);
     crate::strangers::forget(idx);
     load_profile_into_card(idx.min(active_profiles().len() - 1));
 }

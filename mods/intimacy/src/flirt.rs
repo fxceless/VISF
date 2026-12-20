@@ -35,7 +35,7 @@ use crate::rva::{
     entity_world_pos, entity_yaw, for_each_live_ped, get_anim_clip_locked, get_interior_at_coords,
     has_anim_dict_loaded_locked, interior_proxy_info, is_cellphone_active, is_jason_ped, is_lucia_ped, is_mandy_ped,
     is_on_mission, is_ped_dead_or_dying, is_ped_female_human, is_ped_live, local_player_ped, ped_current_vehicle,
-    request_anim_dict_locked, set_ped_blocking_non_temp_events_locked, task_scripted_anim_locked, task_turn_ped_to_face_entity_locked,
+    freeze_entity_locked, request_anim_dict_locked, set_ped_blocking_non_temp_events_locked, task_scripted_anim_locked, task_turn_ped_to_face_entity_locked,
     task_wander_standard_locked,
 };
 
@@ -215,7 +215,10 @@ const FLIRT_MAX_DIST_M: f32 = 3.2;
 const FLIRT_MAX_DZ_M: f32 = 1.8;
 const FLIRT_MIN_FACING_DOT: f32 = 0.25;
 const FLIRT_ABORT_DIST_M: f32 = 6.5;
-const REJECT_COOLDOWN_MS: u64 = 180_000; // 3 minutes per rejected ped handle
+/// No wait: Jason can try the same woman again right after a no.
+const REJECT_COOLDOWN_MS: u64 = 0;
+/// She is held in place once she has had this long to turn to Jason.
+const HOLD_AFTER_MS: u64 = 1_200;
 const REACTION_ACCEPT_DURATION_MS: u64 = 3_200;
 /// When her photo is taken after she says yes: she stands still, turned to Jason, by then.
 const PHOTO_AT_MS: u64 = 900;
@@ -532,6 +535,8 @@ struct FlirtState {
     /// Her yes gesture, held back until after the photo.
     accept_anim: Option<PendingAnim>,
     last_face_ms: u64,
+    /// She is frozen in place (`FREEZE_ENTITY_POSITION`) for the rest of the talk.
+    held: bool,
     cooldowns: CooldownList,
 }
 
@@ -557,6 +562,7 @@ impl FlirtState {
             chat: None,
             accept_anim: None,
             last_face_ms: 0,
+            held: false,
             cooldowns: CooldownList::new(),
         }
     }
@@ -767,6 +773,13 @@ fn finish_cleanup_locked(st: &mut FlirtState, clear_protection: bool) {
         }
     }
     st.accept_anim = None;
+    // Let her walk again (on a yes she follows Jason, on a no she leaves).
+    if st.held {
+        st.held = false;
+        if is_ped_live(st.target_ped) {
+            unsafe { freeze_entity_locked(st.target_ped, false) };
+        }
+    }
     if matches!(st.phase, FlirtPhase::Choosing { .. }) {
         crate::native_ui::dismiss_kitchen_choice_modal();
     }
@@ -995,6 +1008,11 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
             }
         }
         FlirtPhase::Choosing { started_ms } => {
+            // Once she has turned to Jason she stays put until the talk ends, whatever goes on around.
+            if !st.held && now_ms.saturating_sub(started_ms) >= HOLD_AFTER_MS && is_ped_live(st.target_ped) {
+                unsafe { freeze_entity_locked(st.target_ped, true) };
+                st.held = true;
+            }
             // Keep her facing Jason while he thinks about his reply.
             if st.chat.is_some() && now_ms.saturating_sub(st.last_face_ms) >= CHAT_REFACE_MS {
                 st.last_face_ms = now_ms;
@@ -1111,12 +1129,12 @@ mod tests {
     }
 
     #[test]
-    fn cooldown_blocks_immediate_retry_and_expires() {
+    fn she_can_be_flirted_with_again_right_away() {
         let mut cd = CooldownList::new();
         assert!(!cd.is_cooled_down(0x1111, 1000));
         cd.record(0x1111, 1000);
-        assert!(cd.is_cooled_down(0x1111, 1000 + REJECT_COOLDOWN_MS - 1));
-        assert!(!cd.is_cooled_down(0x1111, 1000 + REJECT_COOLDOWN_MS + 1));
+        assert!(!cd.is_cooled_down(0x1111, 1000));
+        assert!(!cd.is_cooled_down(0x1111, 1001));
     }
 
     #[test]
