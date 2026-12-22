@@ -43,6 +43,7 @@ mod skeleton;
 mod strangers;
 mod strangers_frame;
 mod strangers_photo;
+mod strangers_studio;
 mod strangers_textures;
 mod strip_club;
 mod undress;
@@ -1519,6 +1520,25 @@ fn tick_frame() {
     if foreground && !active && !game_paused && pester::is_strangers_deck_open()
         && (pad.pressed(gamepad::BTN_Y) || keys.pressed(0x2E)) {
         pester::on_remove_pressed(now);
+    }
+    if foreground && !active && !game_paused && pester::is_strangers_deck_open()
+        && (pad.pressed(gamepad::BTN_X) || keys.pressed(b'R' as i32)) {
+        pester::on_new_photo_pressed(now);
+    }
+    let (rx, ry) = pad.right_stick();
+    let axis = |plus: u8, minus: u8| keys.held(plus as i32) as i8 as f32 - keys.held(minus as i32) as i8 as f32;
+    strangers_studio::tick(
+        now,
+        active,
+        strangers_studio::Input {
+            turn: rx + axis(b'D', b'A'),
+            zoom: ry + axis(b'W', b'S'),
+            take: pad.held(gamepad::BTN_A) || keys.held(VK_RETURN as i32),
+        },
+    );
+    // Both stand still for the picture: no other prompt or shortcut gets these buttons.
+    if strangers_studio::owns_input() {
+        return;
     }
 
     let fappages_book_visible = !active && !game_paused && fappages::wants_book_prompt();

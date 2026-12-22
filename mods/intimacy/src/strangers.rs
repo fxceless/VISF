@@ -364,7 +364,7 @@ pub fn details(slot: usize) -> Option<String> {
         b.people.iter().find(|p| p.slot == slot).map(|p| {
             let (_, area) = nearest_spot(Vec3::new(p.pos[0], p.pos[1], p.pos[2]));
             format!(
-                "Met near {area} on {}. Press Y or Delete twice to remove.",
+                "Met near {area} on {}. X or R: new photo. Y or Delete twice: remove.",
                 day_text(p.met_day)
             )
         })
@@ -408,7 +408,7 @@ fn card(p: &Person) -> PesterProfile {
         } else {
             c"Met on the street"
         },
-        bio_cstr: c"Press Y or Delete twice to remove.",
+        bio_cstr: c"X or R: new photo. Y or Delete twice: remove.",
         matched_cstr: &l.matched,
         model_key: p.model_key,
         outfit_id: None,
@@ -583,6 +583,38 @@ pub fn remember(ped: usize, model_key: u64, pos: Vec3, is_club: bool) -> Option<
     }
 }
 
+/// Swaps her photo. The game can keep a picture it already loaded, so the new one goes to a slot it
+/// hasn't shown yet: `Some(true)`. With none left it replaces the file for next time: `Some(false)`.
+pub fn replace_portrait(name: &str, model_key: u64, data: &[u8]) -> Option<bool> {
+    if !enabled() {
+        return None;
+    }
+    with_book(|b| {
+        if b.read_only {
+            return None;
+        }
+        let i = b.people.iter().position(|p| p.name == name && p.model_key == model_key)?;
+        let old = b.people[i].slot;
+        let Some(new) = b.free_slot() else {
+            return art::store_for_next_launch(old, data).then_some(false);
+        };
+        b.generation[new] = b.generation[new].wrapping_add(1);
+        if !art::clear(new) || !art::store(new, data) {
+            return None;
+        }
+        b.people[i].slot = new;
+        if !save_people(b) {
+            b.people[i].slot = old;
+            art::clear(new);
+            return None;
+        }
+        b.generation[old] = b.generation[old].wrapping_add(1);
+        art::clear(old);
+        refresh(b);
+        Some(true)
+    })
+}
+
 pub fn forget(tex: u64) {
     let Some(slot) = slot_of_tex(tex).filter(|&s| s < CAPACITY) else {
         return;
@@ -642,7 +674,7 @@ pub fn on_companion_spawned(ped: usize, spec: &CompanionSpec) {
 }
 
 pub fn has_script_work() -> bool {
-    HAS_JOB.load(Ordering::Acquire)
+    HAS_JOB.load(Ordering::Acquire) || crate::strangers_studio::has_script_work()
 }
 
 /// `(pieces to take off, pieces to put on)` to turn `worn` into `saved`.
@@ -664,6 +696,7 @@ fn look_steps(worn: &[Piece], saved: &[Piece]) -> (Vec<Piece>, Vec<Piece>) {
 
 /// Script thread, under the natives lock.
 pub fn pump_script_thread_locked(now_ms: u64) {
+    crate::strangers_studio::pump_script_thread_locked(now_ms);
     let Ok(mut guard) = JOB.try_lock() else { return };
     let finished = match guard.as_mut() {
         Some(job) if now_ms < job.next_ms => return,

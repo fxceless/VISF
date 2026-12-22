@@ -2033,6 +2033,15 @@ pub fn is_strangers_deck_open() -> bool {
         && is_cellphone_active()
 }
 
+/// X / R on a stranger's card: take a new photo of her.
+pub fn on_new_photo_pressed(now_ms: u64) {
+    let list = active_profiles();
+    let idx = ACTIVE_PROFILE_IDX.load(Ordering::Acquire).clamp(0, (list.len() - 1) as i32) as usize;
+    if list[idx].model_key != 0 {
+        crate::strangers_studio::request(list[idx].display_name, list[idx].model_key, now_ms);
+    }
+}
+
 /// Y / Delete on a stranger's card: the first press asks, the second one removes her.
 pub fn on_remove_pressed(now_ms: u64) {
     let list = active_profiles();

@@ -79,13 +79,17 @@ fn finish(id: u64) -> bool {
     true
 }
 
+/// The middle of the game window as a phone picture.
+pub fn grab(window: GameWindow) -> Option<Vec<u8>> {
+    strangers_frame::capture(window).map(|rgb| tile(&encode_bc1(&rgb)))
+}
+
 fn take(shot: Shot) {
-    let rgb = strangers_frame::capture(shot.window);
+    let bytes = grab(shot.window);
     if !finish(shot.id) {
         return;
     }
-    if let Some(rgb) = rgb {
-        let bytes = tile(&encode_bc1(&rgb));
+    if let Some(bytes) = bytes {
         if crate::strangers::store_portrait(shot.slot, shot.generation, &bytes) {
             tracing::info!("intimacy/strangers: saved game-frame portrait in slot {}", shot.slot);
             return;

@@ -111,6 +111,11 @@ pub fn store(slot: usize, data: &[u8]) -> bool {
     true
 }
 
+/// Only the file: the picture in memory may still be borrowed by the game.
+pub fn store_for_next_launch(slot: usize, data: &[u8]) -> bool {
+    strangers::dir().is_some_and(|d| write_portrait(&d, slot, data).is_ok())
+}
+
 pub fn clear(slot: usize) -> bool {
     let (Some(dir), Some(pic)) = (strangers::dir(), PHOTOS.get(slot)) else {
         return false;
@@ -328,6 +333,9 @@ struct QueueMethods {
 }
 static GET: OnceLock<GetFactory> = OnceLock::new();
 static TABLE: OnceLock<Table> = OnceLock::new();
+/// Read again once the title opens the archive: a texture mod that loaded after this one can serve
+/// a patched copy by then, with every picture at another offset.
+static OPENED_TABLE: OnceLock<Table> = OnceLock::new();
 static FACTORY: OnceLock<Factory> = OnceLock::new();
 static QUEUE: OnceLock<QueueMethods> = OnceLock::new();
 static UI_FILE: OnceLock<[usize; 8]> = OnceLock::new();
@@ -464,7 +472,15 @@ unsafe extern "system" fn open_file(_: usize, path: *const u16, iid: *const u8, 
         let tag = UI_FILE.get_or_init(|| methods);
         if *tag == methods {
             *file = tag.as_ptr() as usize;
-            tracing::info!("intimacy/strangers: title opened phone art");
+            if let Some(path) = GAME_UI.get()
+                && let Some(now) = index(path)
+            {
+                let moved = TABLE.get().is_some_and(|t| t.iter().zip(&now).any(|(a, b)| a.start != b.start));
+                let _ = OPENED_TABLE.set(now);
+                tracing::info!("intimacy/strangers: title opened phone art (patched copy: {moved})");
+            } else {
+                tracing::warn!("intimacy/strangers: title opened phone art, layout not readable again");
+            }
         }
     }
     hr
@@ -520,7 +536,7 @@ unsafe extern "system" fn enqueue_request(this: usize, request: *const Request) 
         && strangers::enabled()
         && let Some(tag) = UI_FILE.get()
         && unsafe { *(r.source as *const usize) } == tag.as_ptr() as usize
-        && let Some(t) = TABLE.get()
+        && let Some(t) = OPENED_TABLE.get().or_else(|| TABLE.get())
         && let Some(edited) = substitute(t, r)
     {
         static SEEN: AtomicBool = AtomicBool::new(false);
@@ -618,6 +634,26 @@ mod tests {
         assert_eq!(queued, bytes);
         fs::remove_file(path).unwrap();
         fs::remove_dir(d).unwrap();
+    }
+
+    /// `VISF_TEST_ASI`: a texture add-on that redirects the archive to its own patched copy.
+    #[test]
+    #[ignore = "requires a local game directory and texture add-on, read-only"]
+    fn redirected_archive_is_indexed_where_the_title_reads_it() {
+        use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
+        let ui = PathBuf::from(std::env::var_os("VISF_TEST_GAME").unwrap()).join(r"data\ttdb\ui\ttdb_ui.ttpf");
+        let asi = PathBuf::from(std::env::var_os("VISF_TEST_ASI").unwrap());
+        let copy = asi.parent().unwrap().join(r"visf-textures\ttdb_ui.ttpf");
+        let before = index(&ui).unwrap();
+        let wide: Vec<u16> = asi.to_string_lossy().encode_utf16().chain([0]).collect();
+        assert!(!unsafe { LoadLibraryW(wide.as_ptr()) }.is_null());
+        let (after, patched) = (index(&ui).unwrap(), index(&copy).unwrap());
+        assert!(before.iter().zip(&after).all(|(a, b)| a.start != b.start));
+        for (a, p) in after.iter().zip(&patched) {
+            assert_eq!((a.start, a.packed, a.slot), (p.start, p.packed, p.slot));
+            assert!(substitute(&after, &request(*p)).is_some());
+            assert!(substitute(&before, &request(*p)).is_none());
+        }
     }
 
     #[test]
