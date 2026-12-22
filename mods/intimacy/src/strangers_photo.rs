@@ -5,6 +5,7 @@
 use crate::math::Vec3;
 use crate::rva::{self, entity_bone_world_pos, entity_handle, is_ped_live, local_player_ped};
 use crate::strangers_frame::{self, GameWindow};
+use crate::strangers_studio::{FOV, Framing, clear_framing, frame};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -22,13 +23,16 @@ struct Shot {
     start: u64,
     first_frame: Option<u64>,
     frames: u32,
-    angle: f32,
+    framing: Framing,
     requested: bool,
 }
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 static SHOT: Mutex<Option<Shot>> = Mutex::new(None);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+const HOLD_LIMIT_MS: u64 = 2_500;
+static HELD: Mutex<Option<(usize, u32, u64)>> = Mutex::new(None);
+static HOLDING: AtomicBool = AtomicBool::new(false);
 
 pub fn cancel() {
     if let Ok(mut guard) = SHOT.lock() {
@@ -45,10 +49,7 @@ pub fn start(ped: usize, slot: usize, generation: u64) {
     let Some(handle) = entity_handle(ped) else { return };
     // The adoption pump runs under the script lock. Keep world probes out of the camera hook.
     let Some((head, viewer)) = heads(ped) else { return };
-    let Some(angle) = [0.48, -0.48, 0.85, -0.85].into_iter().find(|&a| {
-        frame_portrait(head, viewer, a)
-            .is_some_and(|(pos, at)| rva::probe_world_ray(at, pos, rva::WORLD_PROBE_FLAGS_MAP_AND_PROPS).is_none())
-    }) else {
+    let Some(framing) = clear_framing(head, viewer) else {
         tracing::info!("intimacy/strangers: no clear portrait angle, contact retained");
         return;
     };
@@ -63,10 +64,40 @@ pub fn start(ped: usize, slot: usize, generation: u64) {
         start: crate::now_ms(),
         first_frame: None,
         frames: 0,
-        angle,
+        framing,
         requested: false,
     });
     ACTIVE.store(true, Ordering::Release);
+    drop(guard);
+    // She would already be walking after Jason. The adoption pump holds the natives lock.
+    if let Ok(mut held) = HELD.lock() {
+        unsafe { rva::freeze_entity_locked(ped, true) };
+        *held = Some((ped, handle, crate::now_ms()));
+        HOLDING.store(true, Ordering::Release);
+    }
+}
+
+/// She stands still for the first photo and has to be let go.
+pub fn has_script_work() -> bool {
+    HOLDING.load(Ordering::Acquire)
+}
+
+/// Script thread, under the natives lock.
+pub fn pump_script_thread_locked(now: u64) {
+    if !HOLDING.load(Ordering::Acquire) {
+        return;
+    }
+    let Ok(mut held) = HELD.lock() else { return };
+    if let Some((ped, handle, since)) = *held {
+        if ACTIVE.load(Ordering::Acquire) && now.saturating_sub(since) < HOLD_LIMIT_MS {
+            return;
+        }
+        if is_ped_live(ped) && entity_handle(ped) == Some(handle) {
+            unsafe { rva::freeze_entity_locked(ped, false) };
+        }
+    }
+    *held = None;
+    HOLDING.store(false, Ordering::Release);
 }
 
 fn finish(id: u64) -> bool {
@@ -101,24 +132,10 @@ fn take(shot: Shot) {
     );
 }
 
-const FOV: f32 = 45.0;
-const PORTRAIT_DISTANCE: f32 = 1.55;
 fn heads(ped: usize) -> Option<(Vec3, Vec3)> {
     let tag = crate::math::joaat32("SKEL_Head");
     let viewer = local_player_ped().filter(|&p| is_ped_live(p) && rva::is_jason_ped(p))?;
     Some((entity_bone_world_pos(ped, tag)?, entity_bone_world_pos(viewer, tag)?))
-}
-
-fn frame_portrait(head: Vec3, viewer: Vec3, angle: f32) -> Option<(Vec3, Vec3)> {
-    let flat = Vec3::new(viewer.x - head.x, viewer.y - head.y, 0.0);
-    let d = flat.len_sq().sqrt();
-    if !(0.3..=8.0).contains(&d) || !head.z.is_finite() || !viewer.z.is_finite() {
-        return None;
-    }
-    let dir = flat.scale(1.0 / d).rotate_z(angle);
-    let pos = head.add(dir.scale(PORTRAIT_DISTANCE)).add(Vec3::new(0.0, 0.0, 0.04));
-    let at = head.add(Vec3::new(0.0, 0.0, -0.24));
-    Some((pos, at))
 }
 
 /// Called by the native camera hook. Require a live subject and consecutive framed updates
@@ -155,7 +172,7 @@ pub fn camera(scene_active: bool) -> Option<(Vec3, Vec3, f32)> {
         finish(shot.id);
         return None;
     };
-    let Some((pos, at)) = frame_portrait(head, viewer, shot.angle) else {
+    let Some((pos, at)) = frame(head, viewer, shot.framing) else {
         finish(shot.id);
         return None;
     };
@@ -345,15 +362,5 @@ mod tests {
             let got = from565(if (idx >> (2 * i)) & 3 == 0 { c0 } else { c1 });
             assert!((0..3).all(|c| (got[c] - want[c]).abs() < 14.0), "{got:?} vs {want:?}");
         }
-    }
-
-    #[test]
-    fn portrait_centres_the_face_above_the_midline() {
-        let a = Vec3::new(0.0, 0.0, 1.64);
-        let b = Vec3::new(0.0, 1.5, 1.82);
-        let (pos, at) = frame_portrait(a, b, 0.48).unwrap();
-        let half = pos.dist(at) * (0.5 * FOV.to_radians()).tan() * 0.8;
-        assert!(at.z + half > a.z + 0.16 && at.z < a.z && pos.x.abs() > 0.55);
-        assert!(frame_portrait(a, a, 0.48).is_none());
     }
 }

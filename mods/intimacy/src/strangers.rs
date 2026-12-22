@@ -674,7 +674,7 @@ pub fn on_companion_spawned(ped: usize, spec: &CompanionSpec) {
 }
 
 pub fn has_script_work() -> bool {
-    HAS_JOB.load(Ordering::Acquire) || crate::strangers_studio::has_script_work()
+    HAS_JOB.load(Ordering::Acquire) || crate::strangers_studio::has_script_work() || crate::strangers_photo::has_script_work()
 }
 
 /// `(pieces to take off, pieces to put on)` to turn `worn` into `saved`.
@@ -696,6 +696,7 @@ fn look_steps(worn: &[Piece], saved: &[Piece]) -> (Vec<Piece>, Vec<Piece>) {
 
 /// Script thread, under the natives lock.
 pub fn pump_script_thread_locked(now_ms: u64) {
+    crate::strangers_photo::pump_script_thread_locked(now_ms);
     crate::strangers_studio::pump_script_thread_locked(now_ms);
     let Ok(mut guard) = JOB.try_lock() else { return };
     let finished = match guard.as_mut() {

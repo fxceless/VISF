@@ -21,7 +21,7 @@
 //!   and Jason picks one of two replies. Reading her right raises her interest, reading her wrong lowers
 //!   it; full interest is a yes, none left is a final no.
 //! - **On a final no (or when Jason leaves the chat)**: dismissive gesture + rejection speech line, her
-//!   `entity_handle` goes on a 3-minute cooldown so she cannot be spammed, and she walks off.
+//!   `entity_handle` goes on a 90-second cooldown so she cannot be spammed, and she walks off.
 
 use std::ffi::CStr;
 use std::sync::Mutex;
@@ -35,7 +35,7 @@ use crate::rva::{
     entity_world_pos, entity_yaw, for_each_live_ped, get_anim_clip_locked, get_interior_at_coords,
     has_anim_dict_loaded_locked, interior_proxy_info, is_cellphone_active, is_jason_ped, is_lucia_ped, is_mandy_ped,
     is_on_mission, is_ped_dead_or_dying, is_ped_female_human, is_ped_live, local_player_ped, ped_current_vehicle,
-    request_anim_dict_locked, task_scripted_anim_locked, task_turn_ped_to_face_entity_locked,
+    freeze_entity_locked, request_anim_dict_locked, set_ped_blocking_non_temp_events_locked, task_scripted_anim_locked, task_turn_ped_to_face_entity_locked,
     task_wander_standard_locked,
 };
 
@@ -214,7 +214,9 @@ const FLIRT_MAX_DIST_M: f32 = 3.2;
 const FLIRT_MAX_DZ_M: f32 = 1.8;
 const FLIRT_MIN_FACING_DOT: f32 = 0.25;
 const FLIRT_ABORT_DIST_M: f32 = 6.5;
-const REJECT_COOLDOWN_MS: u64 = 180_000; // 3 minutes per rejected ped handle
+const REJECT_COOLDOWN_MS: u64 = 90_000; // 1.5 minutes per rejected ped handle
+/// She is held in place once she has had this long to turn to Jason.
+const HOLD_AFTER_MS: u64 = 1_200;
 const REACTION_ACCEPT_DURATION_MS: u64 = 1_800;
 const REACTION_REJECT_DURATION_MS: u64 = 2_400;
 const SCAN_INTERVAL_MS: u64 = 180;
@@ -523,6 +525,8 @@ struct FlirtState {
     jason_anim: Option<PendingAnim>,
     target_anim: Option<PendingAnim>,
     chat: Option<Chat>,
+    /// She is frozen in place for the rest of the talk.
+    held: bool,
     cooldowns: CooldownList,
 }
 
@@ -545,6 +549,7 @@ impl FlirtState {
             jason_anim: None,
             target_anim: None,
             chat: None,
+            held: false,
             cooldowns: CooldownList::new(),
         }
     }
@@ -749,6 +754,16 @@ fn finish_cleanup_locked(st: &mut FlirtState, clear_protection: bool) {
     if clear_protection {
         crate::undress::set_protected_companion_ped(0);
     }
+    // Every ending comes through here: let her move and react again. Adoption sets its own blocking.
+    let held = std::mem::take(&mut st.held);
+    if st.phase != FlirtPhase::Idle && is_ped_live(st.target_ped) && entity_handle(st.target_ped) == Some(st.target_handle) {
+        unsafe {
+            if held {
+                freeze_entity_locked(st.target_ped, false);
+            }
+            let _ = set_ped_blocking_non_temp_events_locked(st.target_ped, false);
+        }
+    }
     if matches!(st.phase, FlirtPhase::Choosing { .. }) {
         crate::native_ui::dismiss_kitchen_choice_modal();
     }
@@ -828,6 +843,8 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
         st.prompt_visible = false;
         crate::undress::set_protected_companion_ped(target);
         unsafe {
+            // She ignores fights, cars and police around them while they talk.
+            let _ = set_ped_blocking_non_temp_events_locked(target, true);
             clear_ped_tasks_real_locked(target);
             let _ = task_turn_ped_to_face_entity_locked(player, target, 2500);
             let _ = task_turn_ped_to_face_entity_locked(target, player, 4000);
@@ -978,6 +995,10 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
             }
         }
         FlirtPhase::Choosing { started_ms } => {
+            if !st.held && now_ms.saturating_sub(started_ms) >= HOLD_AFTER_MS {
+                unsafe { freeze_entity_locked(st.target_ped, true) };
+                st.held = true;
+            }
             // Allow 600 ms grace for `post_modal_dialog_locked` to open before checking external dismiss.
             if now_ms.saturating_sub(started_ms) >= 600
                 && !crate::native_ui::is_modal_open()
@@ -1013,7 +1034,7 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
                     let roll = roll_0_99(now_ms, handle, st.roll_counter);
                     if let Some(chat) = st.chat.as_mut().filter(|c| c.interest > 0) {
                         if chat.next_round(roll) {
-                            // One facing task per round. Normal world events can interrupt it.
+                            // One facing task per round; she stays held in place.
                             if let Some(player) = local_player_ped().filter(|&p| is_ped_live(p)) {
                                 unsafe { let _ = task_turn_ped_to_face_entity_locked(target, player, 4000); }
                             }

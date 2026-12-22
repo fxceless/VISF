@@ -240,12 +240,20 @@ pub fn is_in_any_safehouse_live(pos: Vec3) -> bool {
     let h = get_interior_at_coords(pos);
     if h > 0 {
         if let Some((arch_key, _, _)) = interior_proxy_info(h) {
-            if is_known_safehouse_arch_key(arch_key) {
-                return true;
-            }
+            // Indoors on any floor of a home's building. The zone heights cover one floor each, and
+            // the street under a penthouse never gets here.
+            return is_known_safehouse_arch_key(arch_key) || inside_home_building_area(pos);
         }
     }
     false
+}
+
+/// `pos` is within a safehouse zone's radius, at any height.
+fn inside_home_building_area(pos: Vec3) -> bool {
+    PLAYER_SAFEHOUSE_ZONES.iter().any(|&(_, c, rad)| {
+        let (dx, dy) = (pos.x - c[0], pos.y - c[1]);
+        dx * dx + dy * dy <= rad * rad
+    })
 }
 
 #[inline]
@@ -4258,6 +4266,14 @@ mod tests {
             assert!(allow_partner_actions(false, Some(key)));
             assert!(allow_partner_actions(true, Some(key)));
         }
+    }
+
+    #[test]
+    fn any_floor_of_a_home_building_counts_indoors() {
+        assert!(inside_home_building_area(Vec3::new(0.47, -943.63, 120.0)));
+        assert!(!inside_home_building_area(Vec3::new(300.0, -943.63, 120.0)));
+        // The height-limited check outdoors is unchanged.
+        assert!(!is_in_any_safehouse(Vec3::new(0.47, -943.63, 120.0)));
     }
 
     #[test]

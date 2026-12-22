@@ -25,12 +25,12 @@ const SAVE_LIMIT_MS: u64 = 6_000;
 /// She gets this long to turn to Jason before she is held in place.
 const TURN_MS: u64 = 1_200;
 const MAX_START_DIST: f32 = 6.0;
-const FOV: f32 = 45.0;
+pub const FOV: f32 = 45.0;
 const DIST: (f32, f32) = (0.9, 4.0);
 const FULL_BODY_DIST: f32 = 3.2;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-struct Framing {
+pub struct Framing {
     angle: f32,
     dist: f32,
 }
@@ -239,7 +239,7 @@ fn heads(ped: usize, player: usize) -> Option<(Vec3, Vec3)> {
 }
 
 /// Close: head and shoulders. Far: all of her, head to feet.
-fn frame(head: Vec3, viewer: Vec3, f: Framing) -> Option<(Vec3, Vec3)> {
+pub fn frame(head: Vec3, viewer: Vec3, f: Framing) -> Option<(Vec3, Vec3)> {
     let flat = Vec3::new(viewer.x - head.x, viewer.y - head.y, 0.0);
     let d = flat.len_sq().sqrt();
     if !(0.05..=12.0).contains(&d) || !head.z.is_finite() || !viewer.z.is_finite() {
@@ -267,18 +267,18 @@ pub fn camera() -> Option<(Vec3, Vec3, f32)> {
 }
 
 /// First framing with nothing in the way, whole body if there is room for it.
-fn clear_framing(head: Vec3, viewer: Vec3) -> Framing {
+pub fn clear_framing(head: Vec3, viewer: Vec3) -> Option<Framing> {
     for dist in [FULL_BODY_DIST, 2.4, 1.6] {
         for angle in [0.75, -0.75, 1.2, -1.2, 0.45, -0.45] {
             let f = Framing { angle, dist };
             if frame(head, viewer, f).is_some_and(|(pos, at)| {
                 rva::probe_world_ray(at, pos, rva::WORLD_PROBE_FLAGS_MAP_AND_PROPS).is_none()
             }) {
-                return f;
+                return Some(f);
             }
         }
     }
-    Framing { angle: 0.45, dist: 1.2 }
+    None
 }
 
 /// Script thread, under the natives lock.
@@ -341,7 +341,7 @@ fn begin(now: u64) {
     if head.dist(viewer) > MAX_START_DIST {
         return;
     }
-    let framing = clear_framing(head, viewer);
+    let framing = clear_framing(head, viewer).unwrap_or(Framing { angle: 0.45, dist: 1.2 });
     {
         let Ok(mut g) = SESSION.lock() else { return };
         let Some(g) = g.as_mut().filter(|g| g.id == s.id) else { return };
@@ -371,6 +371,7 @@ mod tests {
         let half = pos.dist(at) * (0.5 * FOV.to_radians()).tan() * 0.8;
         assert!(at.z + half > 1.62 + 0.15, "hair in frame");
         assert!(at.z - half < 0.0, "feet in frame");
+        assert!(frame(head, head, Framing { angle: 0.0, dist: 1.0 }).is_none());
     }
 
     #[test]
