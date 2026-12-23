@@ -8,6 +8,9 @@
 //!   captures `title_base` and `title_tls_index` before `tls::redirect`, arms a one-shot 14-byte
 //!   trampoline at the game's `mainCRTStartup`, and runs `bbc_mod_init(base, tls_index)` right before
 //!   the title executes its first instruction.
+//! - larp-more-better loads its mods after the title is mapped but before its first instruction, so
+//!   that `LoadLibraryExW` never comes: `DllMain` then finds the mapped title among the loaded
+//!   modules and arms the same one-shot trampoline.
 
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
@@ -20,6 +23,8 @@ use windows_sys::Win32::System::LibraryLoader::{
     DisableThreadLibraryCalls, GetModuleFileNameW, GetModuleHandleW, GetProcAddress, LoadLibraryW,
 };
 use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, PAGE_READWRITE, VirtualProtect};
+use windows_sys::Win32::System::ProcessStatus::K32EnumProcessModules;
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 const TITLE_ENTRY_RVA: usize = 0x056A_1EC8;
 const TITLE_ENTRY_BYTES: [u8; 14] = [
@@ -193,16 +198,46 @@ unsafe extern "system" fn hook_load_library_ex_w(
     let orig: Orig = unsafe { std::mem::transmute(orig_ptr) };
     let h = unsafe { orig(lib_name, file, flags) };
     if !h.is_null() && !ENTRY_INSTALLED.load(Ordering::Acquire) {
-        let base = h as usize;
-        if let Some(tls_idx) = unsafe { inspect_title_image(base) } {
-            TITLE_BASE.store(base, Ordering::Release);
-            TITLE_TLS_INDEX.store(tls_idx, Ordering::Release);
-            if unsafe { arm_one_shot_entry_hook(base) } {
-                ENTRY_INSTALLED.store(true, Ordering::Release);
-            }
-        }
+        unsafe { arm_if_title(h as usize) };
     }
     h
+}
+
+/// Arms the entry hook when `base` is the title. `true` once it is armed.
+unsafe fn arm_if_title(base: usize) -> bool {
+    let Some(tls_idx) = (unsafe { inspect_title_image(base) }) else { return false };
+    TITLE_BASE.store(base, Ordering::Release);
+    TITLE_TLS_INDEX.store(tls_idx, Ordering::Release);
+    let armed = unsafe { arm_one_shot_entry_hook(base) };
+    if armed {
+        ENTRY_INSTALLED.store(true, Ordering::Release);
+    }
+    armed
+}
+
+/// The modules mapped in this process. Reads the module list without taking a lock, so it may run
+/// inside `DllMain`.
+fn loaded_modules() -> Vec<usize> {
+    let mut list: Vec<HMODULE> = vec![std::ptr::null_mut(); 1024];
+    loop {
+        let bytes = (list.len() * size_of::<HMODULE>()) as u32;
+        let mut needed = 0u32;
+        if unsafe { K32EnumProcessModules(GetCurrentProcess(), list.as_mut_ptr(), bytes, &mut needed) } == 0 {
+            return Vec::new();
+        }
+        let count = needed as usize / size_of::<HMODULE>();
+        if count <= list.len() {
+            return list[..count].iter().map(|&m| m as usize).collect();
+        }
+        list.resize(count + 64, std::ptr::null_mut());
+    }
+}
+
+/// The host mapped the title before it loaded this mod: the title's entry is still untouched code
+/// that has not run ([`inspect_title_image`] checks its bytes). Its TLS index may read 0 here,
+/// because the host may have redirected the title's TLS already.
+unsafe fn arm_mapped_title() -> bool {
+    loaded_modules().into_iter().any(|base| unsafe { arm_if_title(base) })
 }
 
 fn launcher_root() -> Option<PathBuf> {
@@ -291,8 +326,59 @@ pub unsafe extern "system" fn DllMain(hinst: HMODULE, reason: u32, _reserved: *m
         SELF_MODULE.store(hinst as usize, Ordering::Release);
         unsafe { DisableThreadLibraryCalls(hinst) };
         if !is_xinput_loader_active() && !is_gui_launcher_host() {
-            let _ = unsafe { patch_host_iat_load_library_ex_w() };
+            if !unsafe { arm_mapped_title() } {
+                let _ = unsafe { patch_host_iat_load_library_ex_w() };
+            }
         }
     }
     1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, VirtualAlloc};
+
+    /// A page range that looks like the mapped title: headers, size and entry bytes.
+    fn fake_title(entry: &[u8; 14]) -> usize {
+        let size = MIN_TITLE_IMAGE_SIZE as usize;
+        let base = unsafe {
+            VirtualAlloc(std::ptr::null(), size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)
+        } as usize;
+        assert_ne!(base, 0);
+        let pe = 0x100usize;
+        unsafe {
+            (base as *mut u16).write_unaligned(0x5A4D);
+            ((base + 0x3C) as *mut u32).write_unaligned(pe as u32);
+            ((base + pe) as *mut u32).write_unaligned(0x4550);
+            ((base + pe + 24) as *mut u16).write_unaligned(0x020B);
+            ((base + pe + 24 + 56) as *mut u32).write_unaligned(MIN_TITLE_IMAGE_SIZE);
+            std::ptr::copy_nonoverlapping(entry.as_ptr(), (base + TITLE_ENTRY_RVA) as *mut u8, 14);
+        }
+        base
+    }
+
+    #[test]
+    fn a_title_mapped_before_the_mod_is_armed_once_and_nothing_else_is() {
+        // This test program is no title, and neither is anything it loaded.
+        let modules = loaded_modules();
+        let exe = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
+        assert!(modules.contains(&exe));
+        assert!(!unsafe { arm_mapped_title() });
+        assert!(!ENTRY_INSTALLED.load(Ordering::Acquire));
+
+        let other = fake_title(&[0x90; 14]);
+        assert!(!unsafe { arm_if_title(other) });
+        assert_eq!(unsafe { *((other + TITLE_ENTRY_RVA) as *const [u8; 14]) }, [0x90; 14]);
+
+        let base = fake_title(&TITLE_ENTRY_BYTES);
+        assert!(unsafe { arm_if_title(base) });
+        assert_eq!(TITLE_BASE.load(Ordering::Acquire), base);
+        assert!(ENTRY_INSTALLED.load(Ordering::Acquire));
+        let now = unsafe { *((base + TITLE_ENTRY_RVA) as *const [u8; 14]) };
+        assert_eq!(now[..6], [0xFF, 0x25, 0, 0, 0, 0]);
+        assert_eq!(now[6..], (title_entry_trampoline as *const () as u64).to_le_bytes());
+        // Its entry is a jump now, so a second look leaves it alone.
+        assert!(!unsafe { arm_if_title(base) });
+    }
 }
