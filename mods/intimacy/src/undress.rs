@@ -2853,7 +2853,13 @@ pub extern "win64" fn hook_apply_outfit(
         }
         return 0;
     }
-    let orig_addr = ORIG_APPLY_OUTFIT.load(Ordering::Acquire);
+    // Our own changes of clothes go past other mods' hooks: an outfit editor would dress her again.
+    let direct = crate::coexist::APPLY_OUTFIT_DIRECT.load(Ordering::Acquire);
+    let orig_addr = if direct != 0 && ALLOW_OUTFIT_APPLY.with(|c| c.get()) {
+        direct
+    } else {
+        ORIG_APPLY_OUTFIT.load(Ordering::Acquire)
+    };
     if orig_addr != 0 {
         let orig: extern "win64" fn(usize, usize, u8, usize, usize, usize, usize, usize) -> u8 =
             unsafe { std::mem::transmute(orig_addr) };
@@ -2863,65 +2869,87 @@ pub extern "win64" fn hook_apply_outfit(
     }
 }
 
-/// Standalone detour of `RVA_UNLOCK` (`0x04D9_DAB0`).
+/// Runs whatever script-thread work is waiting. The caller holds `RVA_NATIVES_LOCK`.
+fn pump_script_work_locked() {
+    let undress_work = HAS_WORK.load(Ordering::Acquire);
+    let bootycall_work = crate::bootycall::has_script_work();
+    let fappages_prompt_work = crate::fappages::has_prompt_work();
+    let pester_prompt_work = crate::pester::has_prompt_work();
+    let escort_work = crate::escort::has_script_work();
+    let flirt_work = crate::flirt::has_script_work();
+    let strip_club_work = crate::strip_club::has_script_work();
+    let strangers_work = crate::strangers::has_script_work();
+    if undress_work
+        || bootycall_work
+        || fappages_prompt_work
+        || pester_prompt_work
+        || escort_work
+        || flirt_work
+        || strip_club_work
+        || strangers_work
+    {
+        let entered = IN_HOOK.with(|f| {
+            if f.get() {
+                false
+            } else {
+                f.set(true);
+                true
+            }
+        });
+        if entered {
+            if undress_work {
+                pump_one_locked(crate::now_ms(), false);
+            }
+            if bootycall_work {
+                unsafe { crate::bootycall::pump_script_thread_locked(crate::now_ms()) };
+            }
+            if fappages_prompt_work {
+                crate::fappages::pump_prompt_script_thread_locked();
+            }
+            if pester_prompt_work {
+                crate::pester::pump_prompt_script_thread_locked();
+            }
+            if escort_work {
+                unsafe { crate::escort::pump_script_thread_locked(crate::now_ms()) };
+            }
+            if flirt_work {
+                unsafe { crate::flirt::pump_script_thread_locked(crate::now_ms()) };
+            }
+            if strip_club_work {
+                unsafe { crate::strip_club::pump_script_thread_locked(crate::now_ms()) };
+            }
+            if strangers_work {
+                crate::strangers::pump_script_thread_locked(crate::now_ms());
+            }
+            IN_HOOK.with(|f| f.set(false));
+        }
+    }
+}
+
+/// Runs in the game's release routine when this thread is about to give up `RVA_NATIVES_LOCK` for
+/// good (`bbc_mods::host::unlock_tail`): the count is already zero, the lock is still ours.
+pub extern "win64" fn hook_unlock_tail(mtx: usize) {
+    // SAFETY: the routine has just written this count, and this thread owns the lock.
+    unsafe {
+        let count = (mtx + 0x10) as *mut u32;
+        count.write_volatile(count.read_volatile().wrapping_add(1));
+    }
+    pump_script_work_locked();
+    let orig_addr = ORIG_UNLOCK.load(Ordering::Acquire);
+    if orig_addr != 0 {
+        // SAFETY: our private copy of the release routine.
+        let orig: extern "win64" fn(usize) = unsafe { std::mem::transmute(orig_addr) };
+        orig(mtx);
+    }
+}
+
+/// Entry detour of `RVA_UNLOCK` (`0x04D9_DAB0`), used when `hook_unlock_tail` could not be placed.
 /// Runs our clothing/nude-piece queue on the game's script thread right before `RVA_NATIVES_LOCK` is released.
 /// Zero cost (single pointer compare + atomic load) when idle, and zero edits to `larp-mods/src/undress.rs`.
 pub extern "win64" fn hook_unlock(mtx: usize) {
     let b = base();
     if b != 0 && mtx == b + RVA_NATIVES_LOCK {
-        let undress_work = HAS_WORK.load(Ordering::Acquire);
-        let bootycall_work = crate::bootycall::has_script_work();
-        let fappages_prompt_work = crate::fappages::has_prompt_work();
-        let pester_prompt_work = crate::pester::has_prompt_work();
-        let escort_work = crate::escort::has_script_work();
-        let flirt_work = crate::flirt::has_script_work();
-        let strip_club_work = crate::strip_club::has_script_work();
-        let strangers_work = crate::strangers::has_script_work();
-        if undress_work
-            || bootycall_work
-            || fappages_prompt_work
-            || pester_prompt_work
-            || escort_work
-            || flirt_work
-            || strip_club_work
-            || strangers_work
-        {
-            let entered = IN_HOOK.with(|f| {
-                if f.get() {
-                    false
-                } else {
-                    f.set(true);
-                    true
-                }
-            });
-            if entered {
-                if undress_work {
-                    pump_one_locked(crate::now_ms(), false);
-                }
-                if bootycall_work {
-                    unsafe { crate::bootycall::pump_script_thread_locked(crate::now_ms()) };
-                }
-                if fappages_prompt_work {
-                    crate::fappages::pump_prompt_script_thread_locked();
-                }
-                if pester_prompt_work {
-                    crate::pester::pump_prompt_script_thread_locked();
-                }
-                if escort_work {
-                    unsafe { crate::escort::pump_script_thread_locked(crate::now_ms()) };
-                }
-                if flirt_work {
-                    unsafe { crate::flirt::pump_script_thread_locked(crate::now_ms()) };
-                }
-                if strip_club_work {
-                    unsafe { crate::strip_club::pump_script_thread_locked(crate::now_ms()) };
-                }
-                if strangers_work {
-                    crate::strangers::pump_script_thread_locked(crate::now_ms());
-                }
-                IN_HOOK.with(|f| f.set(false));
-            }
-        }
+        pump_script_work_locked();
     }
 
     let orig_addr = ORIG_UNLOCK.load(Ordering::Acquire);

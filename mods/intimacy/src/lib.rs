@@ -19,6 +19,7 @@
 mod audio;
 mod bootycall;
 mod camera;
+mod coexist;
 mod dualsense;
 mod escort;
 mod face;
@@ -3348,6 +3349,10 @@ pub fn install(base: usize) {
 
     let mut placed = 0usize;
     for &(name, rva, entry, hook_fn, orig) in hooks {
+        if coexist::place(base, rva, hook_fn, orig).is_some() {
+            placed += 1;
+            continue;
+        }
         match bbc_mods::host::detour(base + rva, entry, hook_fn, orig) {
             Ok(()) => placed += 1,
             Err(e) => tracing::warn!("intimacy: failed to hook {name} (+{rva:#x}): {e}"),
