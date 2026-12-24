@@ -1,5 +1,20 @@
 # VISF Changelog
 
+## v0.1.32-wip (2026-12-24)
+
+### Siren for Lucia
+
+In free roam as Lucia, open your phone with **Up** or **D-pad Up** and choose **Siren** (the pink bee). Only Lucia gets this app.
+
+- **Dancers** lets you book one of 10 female dancers. Each profile shows the fee ($180–$350). Lucia pays when you choose **Send Home**.
+- **Dates** lets you invite one of 50 women for free. Choose a profile directly, without swiping.
+
+Confirm the invitation with **Send** in **WhatUp!**. Your guest can come to your safehouse, or you can follow the pickup marker. Once she’s nearby, use **Spend Time** or **Quick Start** (**F8** or **LB + D-pad Up**). With two compatible guests, choose **Pair** or **Trio**.
+
+Siren works with the existing animation packs. Jason’s phone and Lucia’s Fappages and Pester contacts stay the same.
+
+Close the game before updating. Download **`VISF-v0.1.32-wip.zip`** for standalone installation. For LARP, extract it into the launcher folder. For VODKA, place both DLLs from `bin` beside `vodka.exe` and copy the `mods` folder there. BBC Mod Manager users can update the universal package through the manager.
+
 ## v0.1.31-wip (2026-12-23)
 
 ### 16 new Foot Play positions
