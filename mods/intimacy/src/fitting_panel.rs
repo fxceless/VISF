@@ -803,6 +803,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn buttons_and_lists_are_outside_of_the_photo() {
+        for (w, h) in [(1280, 720), (1920, 1080), (1920, 1200), (2560, 1440), (3440, 1440), (3840, 2160)] {
+            let photo = crate::strangers_frame::crop(w as u32, h as u32).unwrap();
+            let k = h as f32 / 1440.0;
+            let size = ((STRIP.0 * k) as i32, (STRIP.1 * k).round() as i32);
+            assert!(corner(1, &View::default(), size, w, h).1 >= photo.bottom as i32, "{w}x{h}");
+            assert!((LEFT + BAR_W + 23.0) * k <= photo.left as f32, "{w}x{h}");
+        }
+    }
+
+    #[test]
     fn the_chosen_row_is_always_on_screen() {
         for rows in [1, 14, 15, 16, 400] {
             for row in 0..rows {

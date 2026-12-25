@@ -218,7 +218,7 @@ fn move_letter((row, i): &mut (usize, usize), dir: [bool; 4]) {
     }
 }
 
-/// The first letter of every word is a capital; Shift turns that round.
+/// The first letter of every word is a capital by itself, and so is every letter typed with Shift.
 fn type_letter(text: &mut String, c: char, shift: bool) {
     let start = text.chars().last().is_none_or(|l| !l.is_ascii_alphanumeric());
     let ok = if text.is_empty() {
@@ -227,7 +227,7 @@ fn type_letter(text: &mut String, c: char, shift: bool) {
         c.is_ascii_alphanumeric() || (NAME_MARKS.contains(c) && !(c == ' ' && text.ends_with(' ')))
     };
     if ok && text.len() < NAME_MAX {
-        text.push(if start != shift { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() });
+        text.push(if start || shift { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() });
     }
 }
 
@@ -471,6 +471,11 @@ mod tests {
         let mut t = "Mc".to_owned();
         type_letter(&mut t, 'K', true);
         assert_eq!(t, "McK");
+        let mut t = String::new();
+        for (c, shift) in [('R', true), ('O', false), ('X', true), (' ', true), ('A', true), ('N', false)] {
+            type_letter(&mut t, c, shift);
+        }
+        assert_eq!(t, "RoX An", "Shift at the start of a word, too");
     }
 
     #[test]

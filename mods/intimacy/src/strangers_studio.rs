@@ -29,6 +29,10 @@ const WAIT_LIMIT_MS: u64 = 20 * 60_000;
 /// Nothing pressed for this long: the photo is off.
 const FRAME_LIMIT_MS: u64 = 90_000;
 const SAVE_LIMIT_MS: u64 = 6_000;
+/// No photo before that: a message that was still up slides away first. A press before is remembered.
+const START_MS: u64 = 700;
+/// The picture is sharp when the camera has stood still for this long. Mostly it has when the button is pressed.
+const STEADY_MS: u64 = 200;
 /// She gets this long to turn to the player before she is held in place.
 pub const TURN_MS: u64 = 1_200;
 /// The turn is over by itself after that, should she never be held.
@@ -75,6 +79,10 @@ struct Session {
     last_input: u64,
     /// The take button has been up since framing began.
     armed: bool,
+    /// It was pressed: the photo is taken as soon as one can be.
+    wanted: bool,
+    /// When the camera or the light last changed.
+    moved: u64,
     /// The pose menu is open: its tab and line.
     posing: Option<pose::At>,
     repeat: Repeat,
@@ -217,6 +225,8 @@ pub fn request(name: &'static str, model_key: u64, far: bool, now: u64) {
         last_tick: now,
         last_input: now,
         armed: false,
+        wanted: false,
+        moved: 0,
         posing: None,
         repeat: Repeat::default(),
         anchor: None,
@@ -326,7 +336,6 @@ pub fn tick(now: u64, scene_active: bool, input: &Input) {
         return;
     }
     let dt = (now.saturating_sub(s.last_tick) as f32 / 1000.0).min(0.1);
-    let ready = s.held && now.saturating_sub(s.since) > TURN_MS + 300;
     let man = rva::is_ped_male_human(s.ped.0);
     let to = head(s.ped.0);
     let shoot;
@@ -334,7 +343,11 @@ pub fn tick(now: u64, scene_active: bool, input: &Input) {
     {
         let Ok(mut g) = SESSION.lock() else { return };
         let Some(g) = g.as_mut().filter(|g| g.id == s.id) else { return };
-        g.framing = turned(g.framing, input.turn, input.zoom, dt);
+        let framing = turned(g.framing, input.turn, input.zoom, dt);
+        if framing != g.framing || input.light {
+            g.moved = now;
+        }
+        g.framing = framing;
         g.last_tick = now;
         g.anchor = follow(g.anchor, to, dt);
         if *input != Input::default() {
@@ -352,25 +365,25 @@ pub fn tick(now: u64, scene_active: bool, input: &Input) {
             pose::menu_input(&mut g.posing, input);
             // A picks a pose here: it takes the photo only after it was up again.
             g.armed = false;
-            shoot = input.off && ready;
+            g.wanted |= input.off;
         } else {
-            shoot = input.take && g.armed && ready;
+            g.wanted |= input.take && g.armed;
             g.armed |= !input.take;
         }
         posing = g.posing;
+        shoot = g.wanted && now.saturating_sub(s.since) >= START_MS;
         if shoot {
             g.since = now;
             PHASE.store(SAVING, Ordering::Release);
         }
     }
-    if shoot {
-        fitting_panel::hide();
-    } else {
-        fitting_panel::show(view(s.name, man, posing, pose::choice(), !crate::is_kbm_input_active()));
-    }
+    // The buttons stay: they are not in the picture.
+    fitting_panel::show(view(s.name, man, posing, pose::choice(), !crate::is_kbm_input_active()));
     if shoot {
         crate::strangers_photo::cancel();
-        let ok = std::thread::Builder::new().name("visf-new-photo".into()).spawn(move || save(s)).is_ok();
+        let moved = if input.turn != 0.0 || input.zoom != 0.0 || input.light { now } else { s.moved };
+        let wait = steady_in(moved, now);
+        let ok = std::thread::Builder::new().name("visf-new-photo".into()).spawn(move || save(s, wait)).is_ok();
         if !ok {
             end(s.id, Some("That photo didn't work. Try again."));
         }
@@ -394,21 +407,29 @@ fn view(name: &str, man: bool, posing: Option<pose::At>, now: pose::Choice, pad:
     View { prompts, pad, ..View::default() }
 }
 
-fn save(s: Session) {
-    // The camera stands still from here on: give the picture time to settle and sharpen. When she moves
-    // it can't, and the moment would be gone.
-    std::thread::sleep(std::time::Duration::from_millis(if pose::is_moving() { 120 } else { 450 }));
-    let picture = strangers_frame::foreground().and_then(crate::strangers_photo::grab);
+/// How long the camera still has to stand still.
+fn steady_in(moved: u64, now: u64) -> u64 {
+    STEADY_MS.saturating_sub(now.saturating_sub(moved))
+}
+
+fn save(s: Session, wait: u64) {
+    let began = std::time::Instant::now();
+    std::thread::sleep(std::time::Duration::from_millis(wait));
+    let picture = strangers_frame::foreground().and_then(strangers_frame::capture);
     if phase() != SAVING || !SESSION.lock().is_ok_and(|x| x.is_some_and(|x| x.id == s.id)) {
         return;
     }
+    // The picture is taken, the player can go on. What is left takes a moment and needs nobody to stand still.
+    end(s.id, None);
+    let taken = began.elapsed().as_millis();
+    let picture = picture.map(crate::strangers_photo::print);
     let text = match picture.map(|p| crate::strangers::replace_portrait(s.name, s.model_key, &p)) {
         Some(Some(true)) => format!("New photo of {} saved.", s.name),
         Some(Some(false)) => format!("New photo of {} saved. It shows after you restart the game.", s.name),
         _ => "That photo didn't work. Try again.".to_owned(),
     };
-    tracing::info!("intimacy/strangers: retake for {}: {text}", s.name);
-    end(s.id, Some(&text));
+    tracing::info!("intimacy/strangers: retake for {} after {taken} ms: {text}", s.name);
+    toast(&text, 3.5);
 }
 
 pub fn heads(ped: usize, player: usize) -> Option<(Vec3, Vec3)> {
@@ -546,7 +567,7 @@ fn begin(now: u64) {
         let Some(g) = g.as_mut().filter(|g| g.id == s.id) else { return };
         (g.ped, g.player) = ((ped, ph), (player, jh));
         (g.viewer, g.framing) = (viewer, framing);
-        (g.since, g.last_tick, g.last_input) = (now, now, now);
+        (g.since, g.last_tick, g.last_input, g.moved) = (now, now, now, now);
         pose::meet(rva::is_ped_male_human(ped));
         PHASE.store(FRAMING, Ordering::Release);
     }
@@ -619,6 +640,14 @@ mod tests {
         for (n, at) in [(1, None), (2, Some((0, 5)))] {
             fitting_panel::save_bmp(&view("Paige", false, at, now, true), 2560, 1440, &format!("{out}/f{n}.bmp"));
         }
+    }
+
+    #[test]
+    fn a_photo_waits_only_for_a_camera_that_just_moved() {
+        assert_eq!(steady_in(1_000, 5_000), 0);
+        assert_eq!(steady_in(5_000, 5_000), STEADY_MS);
+        assert_eq!(steady_in(4_950, 5_000), STEADY_MS - 50);
+        assert_eq!(steady_in(5_010, 5_000), STEADY_MS);
     }
 
     #[test]

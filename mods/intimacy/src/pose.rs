@@ -229,11 +229,6 @@ pub fn toggle_still() {
     }
 }
 
-/// She moves now: an emote, a dance, or a pose that isn't frozen.
-pub fn is_moving() -> bool {
-    choice().rate() != 0.0
-}
-
 // The menu over the changing room and the photo screen. While it is open it has the buttons; each of the
 // two keeps its place in it, `None` when it is closed.
 

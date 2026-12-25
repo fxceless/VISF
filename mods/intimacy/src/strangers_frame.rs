@@ -81,7 +81,7 @@ impl Drop for Apartment {
     }
 }
 
-fn crop(width: u32, height: u32) -> Option<D3D11_BOX> {
+pub fn crop(width: u32, height: u32) -> Option<D3D11_BOX> {
     if !(320..=16384).contains(&width) || !(320..=16384).contains(&height) {
         return None;
     }

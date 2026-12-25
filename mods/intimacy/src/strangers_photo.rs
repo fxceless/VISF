@@ -119,11 +119,14 @@ fn finish(id: u64) -> bool {
 }
 
 /// The middle of the game window as a phone picture.
-pub fn grab(window: GameWindow) -> Option<Vec<u8>> {
-    strangers_frame::capture(window).map(|mut rgb| {
-        develop(&mut rgb);
-        tile(&encode_bc1(&rgb))
-    })
+fn grab(window: GameWindow) -> Option<Vec<u8>> {
+    strangers_frame::capture(window).map(print)
+}
+
+/// A captured picture, lit and sharpened, as the phone stores it.
+pub fn print(mut rgb: Vec<[u8; 3]>) -> Vec<u8> {
+    develop(&mut rgb);
+    tile(&encode_bc1(&rgb))
 }
 
 /// Brightness the middle of the picture (where she stands) should have, and the most a dark one is lifted.
