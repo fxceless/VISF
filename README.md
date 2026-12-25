@@ -11,7 +11,13 @@
 
 ---
 
-## Current Features (v0.1.32-wip)
+## Current Features (v0.1.33-wip)
+
+### Lucia’s phone
+
+Lucia can put her phone away and reopen it normally. Previously, closing the phone could leave her stuck holding an invisible phone, even if she hadn’t opened Siren. The reporter confirmed both cases in [issue #149](https://github.com/fxceless/bbc-mods/issues/149#issuecomment-8050289557).
+
+Closing the phone cancels pending screen changes and keeps invitations you’ve already sent.
 
 ### Siren for Lucia
 
@@ -204,8 +210,8 @@ Both texture patches modify **only** specific unused/target chunks inside your o
 
 ### Option 2: Standalone Manual Install (VISF Only — Zero Other Mods)
 
-1. Download **`VISF-v0.1.32-wip.zip`** from **[VISF Releases](../../releases)**. The ZIP includes everything needed for Strangers.
-2. Extract **`VISF-v0.1.32-wip.zip`** into your compatibility layer folder:
+1. Download **`VISF-v0.1.33-wip.zip`** from **[VISF Releases](../../releases)**. The ZIP includes everything needed for Strangers.
+2. Extract **`VISF-v0.1.33-wip.zip`** into your compatibility layer folder:
    - **VODKA (flat layout):** place `xinput1_4.dll` and `bbc_mods.dll` next to `vodka.exe` in your VODKA root folder, and keep `mods\intimacy\packs\...` in the VODKA root folder (or use **BBC Mod Manager** to install automatically).
    - **LARP:** extract directly into your LARP root folder (`bin\xinput1_4.dll`, `bin\bbc_mods.dll`, `mods\intimacy\packs\...` — never replaces `bin\larp.exe`).
 3. Optional for other features — download and run **`Pester-UI-Patcher.exe`** for Pester portraits and Pester & Fappages icons, or **`Mandy-Areola-Patcher.exe`** for Mandy's skin texture.

@@ -1,5 +1,15 @@
 # VISF Changelog
 
+## v0.1.33-wip (2026-12-24)
+
+### Lucia’s phone
+
+Lucia can put her phone away and reopen it normally. Previously, closing the phone could leave her stuck holding an invisible phone, even if she hadn’t opened Siren. The reporter confirmed both cases in [issue #149](https://github.com/fxceless/bbc-mods/issues/149#issuecomment-8050289557).
+
+Closing the phone cancels pending screen changes and keeps invitations you’ve already sent.
+
+Close the game before updating. Download **`VISF-v0.1.33-wip.zip`** for standalone installation. For LARP, extract it into the launcher folder. For VODKA, place both DLLs from `bin` beside `vodka.exe` and copy the `mods` folder there. BBC Mod Manager users can update the universal package through the manager.
+
 ## v0.1.32-wip (2026-12-24)
 
 ### Siren for Lucia
