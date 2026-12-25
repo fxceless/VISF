@@ -26,15 +26,15 @@ const COUNT: usize = CAPACITY + 2;
 // hide the old bytes immediately and retire that slot until next launch.
 struct Picture {
     data: OnceLock<Box<[u8]>>,
-    /// The same picture as the phone shows it with `BRIGHT` on. The saved one is never changed.
-    bright: OnceLock<Box<[u8]>>,
+    /// The same picture as the phone shows it with `LOOK` on. The saved one is never changed.
+    styled: OnceLock<Box<[u8]>>,
     hidden: AtomicBool,
 }
 impl Picture {
     const fn new() -> Self {
         Self {
             data: OnceLock::new(),
-            bright: OnceLock::new(),
+            styled: OnceLock::new(),
             hidden: AtomicBool::new(false),
         }
     }
@@ -45,19 +45,19 @@ impl Picture {
             self.data.get().map(|d| d.as_ref())
         }
     }
-    fn on_phone(&self, bright: bool) -> Option<&[u8]> {
+    fn on_phone(&self, look: bool) -> Option<&[u8]> {
         let saved = self.bytes()?;
-        Some(if bright { self.bright.get_or_init(|| crate::strangers_photo::brighten(saved)) } else { saved })
+        Some(if look { self.styled.get_or_init(|| crate::strangers_photo::styled(saved)) } else { saved })
     }
 }
-static BRIGHT: AtomicBool = AtomicBool::new(true);
+static LOOK: AtomicBool = AtomicBool::new(true);
 
-pub fn bright() -> bool {
-    BRIGHT.load(Ordering::Relaxed)
+pub fn look() -> bool {
+    LOOK.load(Ordering::Relaxed)
 }
 
-pub fn set_bright(on: bool) {
-    BRIGHT.store(on, Ordering::Relaxed);
+pub fn set_look(on: bool) {
+    LOOK.store(on, Ordering::Relaxed);
 }
 
 static PHOTOS: [Picture; CAPACITY] = [const { Picture::new() }; CAPACITY];
@@ -111,7 +111,7 @@ pub fn load(slot: usize) {
 pub fn prepare() {
     std::thread::spawn(|| {
         for p in PHOTOS.iter() {
-            p.on_phone(bright());
+            p.on_phone(look());
         }
     });
 }
@@ -134,7 +134,7 @@ pub fn store(slot: usize, data: &[u8]) -> bool {
     if pic.data.set(data.into()).is_err() {
         return false;
     }
-    let _ = pic.bright.set(crate::strangers_photo::brighten(data));
+    let _ = pic.styled.set(crate::strangers_photo::styled(data));
     pic.hidden.store(false, Ordering::Release);
     true
 }
@@ -277,7 +277,7 @@ fn pixels(slot: usize) -> &'static [u8] {
     if slot == ICON_SLOT {
         return APP;
     }
-    PHOTOS.get(slot).and_then(|p| p.on_phone(bright())).unwrap_or(EMPTY)
+    PHOTOS.get(slot).and_then(|p| p.on_phone(look())).unwrap_or(EMPTY)
 }
 
 // The title uses the Xbox 0x48-byte DSTORAGE_REQUEST ABI. Both runtimes
@@ -746,7 +746,7 @@ mod tests {
         let pic = Picture::new();
         pic.data.set(read_portrait(&path).unwrap()).unwrap();
         assert_eq!(pic.on_phone(false).unwrap(), bytes);
-        assert_ne!(pic.on_phone(true).unwrap(), bytes, "brighter");
+        assert_ne!(pic.on_phone(true).unwrap(), bytes, "another look");
         let queued = pic.bytes().unwrap();
         pic.hidden.store(true, Ordering::Release);
         assert!(pic.bytes().is_none());

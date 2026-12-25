@@ -1,7 +1,8 @@
 //! **New photo** for a saved stranger: asked for on her card in the Strangers app, taken when she is
 //! with the player, or from her menu wherever she is. She faces the player and stands still, the player frames
 //! the picture and presses the button.
-//! She can be given a pose, an emote or a dance first, and a lamp that stands in front of her.
+//! She can be moved and turned first, away from a wall or from the player, given a pose, an emote or a dance,
+//! and a lamp that stands in front of her.
 //!
 //! What the changing room shares with it is here too: the buttons, the framing and the lamp.
 //!
@@ -40,6 +41,15 @@ pub const TURN_TASK_MS: i32 = 3_000;
 /// Asked for on her card it starts when she has come this close. From her menu it starts where she is.
 pub const MAX_START_DIST: f32 = 6.0;
 pub const FOV: f32 = 45.0;
+/// How fast she is moved and turned, in m/s and rad/s.
+const WALK: f32 = 1.2;
+const SPIN: f32 = 1.8;
+/// So much room stays between her and a wall, and between her and the player.
+const ROOM: f32 = 0.32;
+const PLAYER_ROOM: f32 = 0.6;
+/// Over a kerb or a stair, never off a ledge.
+const STEP_UP: f32 = 0.3;
+const STEP_DOWN: f32 = 0.45;
 const DIST: (f32, f32) = (0.9, 4.0);
 const FULL_BODY_DIST: f32 = 3.2;
 
@@ -56,9 +66,6 @@ impl Default for Framing {
 }
 
 impl Framing {
-    /// How every photo starts: from the hair to the thighs, half from the side.
-    const PHOTO: Framing = Framing { angle: 0.75, dist: 1.6 };
-
     pub fn dist(&self) -> f32 {
         self.dist
     }
@@ -91,6 +98,19 @@ struct Session {
     repeat: Repeat,
     /// Her head for the camera and the lamp, following slowly: a dance must not shake the picture.
     anchor: Option<Vec3>,
+    /// Held: move her sideways and away from the camera, and turn her.
+    walk: (f32, f32),
+    spin: f32,
+    /// Where she was moved to.
+    stand: Option<Stand>,
+}
+
+#[derive(Clone, Copy)]
+struct Stand {
+    pos: Vec3,
+    yaw: f32,
+    /// How high that is over the floor.
+    lift: f32,
 }
 
 static PHASE: AtomicU8 = AtomicU8::new(IDLE);
@@ -103,6 +123,9 @@ static SESSION: Mutex<Option<Session>> = Mutex::new(None);
 pub struct Input {
     pub turn: f32,
     pub zoom: f32,
+    /// The person in a photo: right and away from the camera, and round.
+    pub walk: (f32, f32),
+    pub spin: f32,
     /// Held: up, down, left, right.
     pub dir: [bool; 4],
     /// Held.
@@ -233,7 +256,7 @@ pub fn request(name: &'static str, model_key: u64, far: bool, now: u64) {
         player: (0, 0),
         viewer: Vec3::default(),
         held: false,
-        framing: Framing::PHOTO,
+        framing: Framing { angle: 0.75, dist: FULL_BODY_DIST },
         last_tick: now,
         last_input: now,
         armed: false,
@@ -242,6 +265,9 @@ pub fn request(name: &'static str, model_key: u64, far: bool, now: u64) {
         posing: None,
         repeat: Repeat::default(),
         anchor: None,
+        walk: (0.0, 0.0),
+        spin: 0.0,
+        stand: None,
     });
     PHASE.store(WAITING, Ordering::Release);
     drop(s);
@@ -352,6 +378,7 @@ pub fn tick(now: u64, scene_active: bool, input: &Input) {
     let to = head(s.ped.0);
     let shoot;
     let posing;
+    let moved;
     {
         let Ok(mut g) = SESSION.lock() else { return };
         let Some(g) = g.as_mut().filter(|g| g.id == s.id) else { return };
@@ -382,7 +409,9 @@ pub fn tick(now: u64, scene_active: bool, input: &Input) {
             g.wanted |= input.take && g.armed;
             g.armed |= !input.take;
         }
+        (g.walk, g.spin) = if g.posing.is_none() { (input.walk, input.spin) } else { ((0.0, 0.0), 0.0) };
         posing = g.posing;
+        moved = if g.walk != (0.0, 0.0) || g.spin != 0.0 { now } else { g.moved };
         shoot = g.wanted && now.saturating_sub(s.since) >= START_MS;
         if shoot {
             g.since = now;
@@ -393,7 +422,6 @@ pub fn tick(now: u64, scene_active: bool, input: &Input) {
     fitting_panel::show(view(s.name, man, posing, pose::choice(), !crate::is_kbm_input_active()));
     if shoot {
         crate::strangers_photo::cancel();
-        let moved = if input.turn != 0.0 || input.zoom != 0.0 || input.light { now } else { s.moved };
         let wait = steady_in(moved, now);
         let ok = std::thread::Builder::new().name("visf-new-photo".into()).spawn(move || save(s, wait)).is_ok();
         if !ok {
@@ -411,6 +439,8 @@ fn view(name: &str, man: bool, posing: Option<pose::At>, now: pose::Choice, pad:
         return View { pad, ..v };
     }
     let prompts = vec![
+        prompt("MOVE", "LS", "ARROWS"),
+        prompt("TURN", "LB RB", "Q E"),
         light_prompt(),
         prompt("POSE", "LT", "T"),
         prompt("TAKE PHOTO", "A", "ENTER"),
@@ -460,14 +490,16 @@ pub fn follow(anchor: Option<Vec3>, head: Option<Vec3>, dt: f32) -> Option<Vec3>
     }
 }
 
-/// Close: head and shoulders. Far: all of her, head to feet. How far away the player is doesn't matter.
-pub fn frame(head: Vec3, viewer: Vec3, f: Framing) -> Option<(Vec3, Vec3)> {
+/// Which way the camera is from her.
+fn side(head: Vec3, viewer: Vec3, angle: f32) -> Option<Vec3> {
     let flat = Vec3::new(viewer.x - head.x, viewer.y - head.y, 0.0);
     let d = flat.len_sq().sqrt();
-    if !d.is_finite() || d < 0.05 || !head.z.is_finite() {
-        return None;
-    }
-    let dir = flat.scale(1.0 / d).rotate_z(f.angle);
+    (d.is_finite() && d >= 0.05 && head.z.is_finite()).then(|| flat.scale(1.0 / d).rotate_z(angle))
+}
+
+/// Close: head and shoulders. Far: all of her, head to feet. How far away the player is doesn't matter.
+pub fn frame(head: Vec3, viewer: Vec3, f: Framing) -> Option<(Vec3, Vec3)> {
+    let dir = side(head, viewer, f.angle)?;
     let t = ((f.dist - 1.0) / (FULL_BODY_DIST - 1.0)).clamp(0.0, 1.0);
     let at = head.add(Vec3::new(0.0, 0.0, -0.10 - 0.70 * t));
     let pos = head.add(dir.scale(f.dist)).add(Vec3::new(0.0, 0.0, 0.04 - 0.50 * t));
@@ -487,19 +519,10 @@ pub fn camera() -> Option<(Vec3, Vec3, f32)> {
     Some((pos, at, FOV))
 }
 
-/// How a photo starts, or the next best with nothing in the way.
+/// First framing with nothing in the way, whole body if there is room for it.
 pub fn clear_framing(head: Vec3, viewer: Vec3) -> Option<Framing> {
-    clear(head, viewer, &[Framing::PHOTO.dist, 1.2])
-}
-
-/// All of her, or as much as there is room for.
-pub fn clear_full_body(head: Vec3, viewer: Vec3) -> Option<Framing> {
-    clear(head, viewer, &[FULL_BODY_DIST, 2.4, 1.6])
-}
-
-fn clear(head: Vec3, viewer: Vec3, dists: &[f32]) -> Option<Framing> {
-    for &dist in dists {
-        for angle in [Framing::PHOTO.angle, -0.75, 1.2, -1.2, 0.45, -0.45] {
+    for dist in [FULL_BODY_DIST, 2.4, 1.6] {
+        for angle in [0.75, -0.75, 1.2, -1.2, 0.45, -0.45] {
             let f = Framing { angle, dist };
             if frame(head, viewer, f).is_some_and(|(pos, at)| {
                 rva::probe_world_ray(at, pos, rva::WORLD_PROBE_FLAGS_MAP_AND_PROPS).is_none()
@@ -509,6 +532,105 @@ fn clear(head: Vec3, viewer: Vec3, dists: &[f32]) -> Option<Framing> {
         }
     }
     None
+}
+
+/// The way for one frame: right and up on the stick are right and away as the camera sees it.
+fn stroll(camera: Vec3, (right, away): (f32, f32), dt: f32) -> Vec3 {
+    let far = WALK * dt / right.hypot(away).max(1.0);
+    Vec3::new(-camera.y * right - camera.x * away, camera.x * right - camera.y * away, 0.0).scale(far)
+}
+
+/// Where `step` takes her: along a wall when one is in the way, `None` when there is no room or no floor.
+/// `wall` says if something stands between two points, `floor` how high the ground is at x, y near a height.
+fn walked(
+    from: Stand,
+    step: Vec3,
+    player: Option<Vec3>,
+    wall: impl Fn(Vec3, Vec3) -> bool,
+    floor: impl Fn(f32, f32, f32) -> Option<f32>,
+) -> Option<Vec3> {
+    let here = from.pos;
+    [0.0f32, 45.0, -45.0, 75.0, -75.0].into_iter().map(f32::to_radians).find_map(|off| {
+        let part = step.rotate_z(off).scale(off.cos());
+        let len = part.len_sq().sqrt();
+        if len < 1e-5 {
+            return None;
+        }
+        let to = here.add(part);
+        let near = |p: Vec3, q: Vec3| (p.x - q.x).hypot(p.y - q.y);
+        if player.is_some_and(|p| near(to, p) < PLAYER_ROOM && near(to, p) < near(here, p)) {
+            return None;
+        }
+        let blocked = [0.0f32, 30.0, -30.0, 60.0, -60.0].into_iter().any(|a| {
+            let reach = part.scale(1.0 / len).rotate_z(a.to_radians()).scale(ROOM + len);
+            // Over the knees and at the chest.
+            [-0.5, 0.35].into_iter().any(|z| {
+                let start = here.add(Vec3::new(0.0, 0.0, z));
+                wall(start, start.add(reach))
+            })
+        });
+        if blocked {
+            return None;
+        }
+        let (was, ground) = (here.z - from.lift, floor(to.x, to.y, here.z)?);
+        (was - STEP_DOWN..=was + STEP_UP).contains(&ground).then(|| Vec3::new(to.x, to.y, ground + from.lift))
+    })
+}
+
+/// Script thread, under the natives lock, while she is held: moves and turns her, and the camera with her.
+fn walk_locked(s: &Session, now: u64) {
+    static FRAME: AtomicU32 = AtomicU32::new(0);
+    let frame = rva::game_frame();
+    if FRAME.swap(frame, Ordering::AcqRel) == frame {
+        return;
+    }
+    let dt = (now.saturating_sub(LAST_PUMP_MS.swap(now, Ordering::AcqRel)) as f32 / 1000.0).min(0.1);
+    let walks = s.walk != (0.0, 0.0);
+    if (!walks && s.spin == 0.0) || !same(s.ped) {
+        return;
+    }
+    let ped = s.ped.0;
+    let first = || {
+        let pos = rva::entity_world_pos(ped)?;
+        let lift = rva::probe_surface_z(pos.x, pos.y, pos.z).map_or(0.95, |z| pos.z - z);
+        tracing::info!("intimacy/strangers: moving {} for the photo, {lift:.2} m over the floor", s.name);
+        Some(Stand { pos, yaw: rva::entity_yaw(ped), lift })
+    };
+    let Some(from) = s.stand.or_else(first) else { return };
+    let to = s
+        .anchor
+        .or_else(|| head(ped))
+        .filter(|_| walks)
+        .and_then(|head| side(head, s.viewer, s.framing.angle))
+        .and_then(|camera| {
+            walked(
+                from,
+                stroll(camera, s.walk, dt),
+                rva::entity_world_pos(s.player.0),
+                |a, b| rva::probe_world_ray(a, b, rva::WORLD_PROBE_FLAGS_MAP_AND_PROPS).is_some(),
+                rva::probe_surface_z,
+            )
+        });
+    if to.is_none() && s.spin == 0.0 {
+        return;
+    }
+    use std::f32::consts::{PI, TAU};
+    let pos = to.unwrap_or(from.pos);
+    let yaw = (from.yaw + s.spin.clamp(-1.0, 1.0) * SPIN * dt + PI).rem_euclid(TAU) - PI;
+    unsafe {
+        rva::set_entity_coords_locked(ped, pos, yaw);
+        rva::freeze_entity_locked(ped, true);
+    }
+    pose::moved();
+    if let Ok(mut g) = SESSION.lock()
+        && let Some(g) = g.as_mut().filter(|g| g.id == s.id)
+    {
+        let by = pos.sub(from.pos);
+        g.stand = Some(Stand { pos, yaw, ..from });
+        g.viewer = g.viewer.add(by);
+        g.anchor = g.anchor.map(|a| a.add(by));
+        g.moved = now;
+    }
 }
 
 /// Script thread, under the natives lock.
@@ -526,6 +648,7 @@ pub fn pump_script_thread_locked(now: u64) {
                 light_locked(s.ped.0, s.viewer, s.framing, s.anchor);
             }
             if s.held {
+                walk_locked(&s, now);
                 if let Some(note) = pose::pump_locked(now) {
                     toast(&note, 3.0);
                 }
@@ -613,17 +736,66 @@ mod tests {
     }
 
     #[test]
-    fn photos_start_from_the_hair_to_the_thighs() {
-        let head = Vec3::new(0.0, 0.0, 1.62);
-        let (pos, at) = frame(head, Vec3::new(0.0, 1.5, 1.8), Framing::PHOTO).unwrap();
-        let half = pos.dist(at) * (0.5 * FOV.to_radians()).tan() * 0.8;
-        assert!(at.z + half > 1.62 + 0.15, "hair in frame");
-        assert!((0.6..0.95).contains(&(at.z - half)), "ends at the thighs: {}", at.z - half);
-        assert!((DIST.0..DIST.1).contains(&Framing::PHOTO.dist));
+    fn the_stick_moves_her_as_the_camera_sees_it() {
+        let (head, viewer) = (Vec3::new(3.0, 4.0, 1.62), Vec3::new(4.0, 6.0, 1.8));
+        for angle in [0.0, 0.75, -2.0] {
+            let f = Framing { angle, dist: 1.6 };
+            let camera = side(head, viewer, angle).unwrap();
+            let pos = frame(head, viewer, f).unwrap().0;
+            let away = stroll(camera, (0.0, 1.0), 0.1);
+            assert!((away.len_sq().sqrt() - WALK * 0.1).abs() < 1e-4);
+            assert!(head.add(away).dist(pos) > head.dist(pos) + 0.1);
+            // Right of the way the camera looks: that way, a quarter turn clockwise.
+            let right = stroll(camera, (1.0, 0.0), 0.1);
+            let look = camera.scale(-1.0);
+            assert!((right.x * look.y - right.y * look.x - WALK * 0.1).abs() < 1e-4);
+            // Both at once are no faster.
+            assert!(stroll(camera, (1.0, 1.0), 0.1).len_sq().sqrt() < WALK * 0.1 + 1e-4);
+        }
     }
 
     #[test]
-    fn far_framing_shows_her_from_head_to_feet() {
+    fn she_stays_out_of_walls_and_off_ledges() {
+        let at = |x: f32, y: f32| Stand { pos: Vec3::new(x, y, 1.0), yaw: 0.0, lift: 1.0 };
+        let flat = |_: f32, _: f32, _: f32| Some(0.0);
+        let free = |_: Vec3, _: Vec3| false;
+        // A wall along x = 1.
+        let wall = |a: Vec3, b: Vec3| (a.x < 1.0) != (b.x < 1.0);
+        let mut s = at(0.0, 0.0);
+        for _ in 0..200 {
+            // Straight into it, then along it.
+            if let Some(p) = walked(s, Vec3::new(0.02, 0.0, 0.0), None, wall, flat) {
+                s.pos = p;
+            }
+        }
+        assert!((0.55..0.72).contains(&s.pos.x), "{}", s.pos.x);
+        let y = s.pos.y;
+        for _ in 0..50 {
+            if let Some(p) = walked(s, Vec3::new(0.014, 0.014, 0.0), None, wall, flat) {
+                s.pos = p;
+            }
+        }
+        assert!(s.pos.x < 0.72 && s.pos.y > y + 0.2, "{:?}", (s.pos.x, s.pos.y));
+        // She was too close to it from the beginning: away is always free.
+        assert!(walked(at(0.95, 0.0), Vec3::new(-0.05, 0.0, 0.0), None, wall, flat).unwrap().x < 0.91);
+
+        // The player: not into him, but away from him.
+        let player = Some(Vec3::new(0.4, 0.0, 1.0));
+        assert!(walked(at(0.0, 0.0), Vec3::new(0.05, 0.0, 0.0), player, free, flat).is_none_or(|p| p.x <= 0.0));
+        assert!(walked(at(0.0, 0.0), Vec3::new(-0.05, 0.0, 0.0), player, free, flat).unwrap().x < -0.04);
+
+        // Up a stair, not off a roof and not where there is nothing.
+        let step = Vec3::new(0.05, 0.0, 0.0);
+        let stair = |x: f32, _: f32, _: f32| Some(if x > 0.0 { 0.2 } else { 0.0 });
+        assert!((walked(at(0.0, 0.0), step, None, free, stair).unwrap().z - 1.2).abs() < 1e-5);
+        let edge = |x: f32, _: f32, _: f32| (x <= 0.0).then_some(0.0);
+        let deep = |x: f32, _: f32, _: f32| Some(if x > 0.0 { -1.0 } else { 0.0 });
+        assert!(walked(at(0.0, 0.0), step, None, free, edge).is_none());
+        assert!(walked(at(0.0, 0.0), step, None, free, deep).is_none());
+    }
+
+    #[test]
+    fn default_framing_shows_her_from_head_to_feet() {
         let head = Vec3::new(0.0, 0.0, 1.62);
         let (pos, at) = frame(head, Vec3::new(0.0, 1.5, 1.8), Framing { angle: 0.75, dist: FULL_BODY_DIST }).unwrap();
         // The picture is the middle 80% of the screen's height.
@@ -666,7 +838,7 @@ mod tests {
     fn the_photo_screen_names_its_buttons() {
         let now = pose::Choice { base: (0, 2), emote: None, still: true };
         let v = view("Rosie", false, None, now, true);
-        assert_eq!(v.prompts.iter().map(|p| p.pad).collect::<Vec<_>>(), ["RT", "LT", "A", "B"]);
+        assert_eq!(v.prompts.iter().map(|p| p.pad).collect::<Vec<_>>(), ["LS", "LB RB", "RT", "LT", "A", "B"]);
         assert!(v.title.is_empty(), "nothing over her");
         let v = view("Rosie", false, Some((0, 0)), now, true);
         assert_eq!(v.prompts.iter().map(|p| p.pad).collect::<Vec<_>>(), ["RT", "X", "Y", "A", "B"]);

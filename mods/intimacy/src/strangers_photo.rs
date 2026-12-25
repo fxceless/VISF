@@ -388,9 +388,15 @@ fn tile(blocks: &[u8]) -> Vec<u8> {
     out
 }
 
-/// How bright the middle of a picture should be on the phone, and how much it is lifted at least and at most.
-const PHONE_LUMA: f32 = 130.0;
-const PHONE_GAIN: (f32, f32) = (1.25, 6.0);
+/// How the phone shows the pictures: measured in the middle of one with soft evening light, where nothing is
+/// black and nothing burnt out. Shares of the dots that are darker, and how bright that is.
+const LOOK_LIGHT: [(f32, f32); 3] = [(0.05, 24.7), (0.50, 59.6), (0.95, 106.1)];
+/// How strong the colours are, from 0 to 1, and how much more red than blue there is.
+const LOOK_COLOUR: f32 = 0.50;
+const LOOK_WARMTH: f32 = 1.95;
+/// The most a dark dot is lifted. A picture brighter than that only goes this part of the way.
+const LOOK_LIFT: f32 = 4.0;
+const LOOK_DIM: f32 = 0.5;
 
 fn unpack(c: u16) -> [f32; 3] {
     [(c >> 11) as f32 * 255.0 / 31.0, (c >> 5 & 63) as f32 * 255.0 / 63.0, (c & 31) as f32 * 255.0 / 31.0]
@@ -401,15 +407,95 @@ fn pack(p: [f32; 3]) -> u16 {
     q(p[0], 31.0) << 11 | q(p[1], 63.0) << 5 | q(p[2], 31.0)
 }
 
-/// `gain` times as bright near black and unchanged at white, with the same factor for all three colours.
-fn lifted(p: [f32; 3], gain: f32) -> [f32; 3] {
-    let k = gain / (1.0 + (gain - 1.0) * p[0].max(p[1]).max(p[2]) / 255.0);
-    p.map(|v| v * k)
+fn bright(p: [f32; 3]) -> f32 {
+    0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]
 }
 
-/// A stored picture as the phone shows it: the phone's small screen is dim next to the game around it, so
-/// all of them are lifted to about the same brightness. Only the two colours of every block change.
-pub fn brighten(stored: &[u8]) -> Box<[u8]> {
+/// What gives one picture that look.
+struct Look {
+    /// New brightness for each old one.
+    tone: [f32; 257],
+    colour: f32,
+    warmth: f32,
+}
+
+impl Look {
+    /// `seen`: colours and how many dots have them. `None` when it looks like that already, or is all black.
+    fn of(mut seen: Vec<([f32; 3], f32)>) -> Option<Look> {
+        seen.sort_by(|a, b| bright(a.0).total_cmp(&bright(b.0)));
+        let total: f32 = seen.iter().map(|s| s.1).sum();
+        let at = |share: f32| {
+            let mut left = total * share;
+            seen.iter().find(|s| {
+                left -= s.1;
+                left <= 0.0
+            })
+        };
+        let has: [f32; 3] = LOOK_LIGHT.map(|(share, _)| at(share).map_or(0.0, |s| bright(s.0)));
+        if has[2] < 2.0 {
+            return None;
+        }
+        let (mut colour, mut lit) = (0.0, 0.0);
+        let mut sum = [0.0f32; 3];
+        for &(c, n) in &seen {
+            let (top, low) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+            if top > 30.0 {
+                (colour, lit) = (colour + (top - low) / top * n, lit + n);
+            }
+            (0..3).for_each(|i| sum[i] += c[i] * n);
+        }
+        let colour = (LOOK_COLOUR * lit / colour.max(0.001)).clamp(1.0, 1.3);
+        let warmth = (LOOK_WARMTH * sum[2] / sum[0].max(1.0)).max(1.0).powf(0.25).min(1.15);
+        if has.iter().zip(LOOK_LIGHT).all(|(h, l)| (h - l.1).abs() < 3.0) && colour < 1.04 && warmth < 1.02 {
+            return None;
+        }
+        // The points the new brightness goes through, each higher than the one before.
+        let (mut x, mut y) = ([0.0f32; 5], [0.0f32; 5]);
+        for i in 0..3 {
+            let wanted = LOOK_LIGHT[i].1.min(has[i] * LOOK_LIFT + 2.0);
+            let to = if wanted < has[i] { has[i] + (wanted - has[i]) * LOOK_DIM } else { wanted };
+            (x[i + 1], y[i + 1]) = (has[i].max(x[i] + 2.0), to.max(y[i] + 1.0));
+        }
+        x[4] = 256.0;
+        y[4] = (y[3] + (256.0 - x[3]) * 1.6).min(256.0);
+        // A smooth line through them that never turns back.
+        let wide: [f32; 4] = std::array::from_fn(|i| x[i + 1] - x[i]);
+        let rise: [f32; 4] = std::array::from_fn(|i| (y[i + 1] - y[i]) / wide[i]);
+        let slope: [f32; 5] = std::array::from_fn(|i| match i {
+            0 => rise[0],
+            4 => rise[3],
+            _ => {
+                let (a, b) = (2.0 * wide[i] + wide[i - 1], wide[i] + 2.0 * wide[i - 1]);
+                (a + b) / (a / rise[i - 1] + b / rise[i])
+            }
+        });
+        let tone = std::array::from_fn(|v| {
+            let v = v as f32;
+            let i = (0..3).find(|&i| v < x[i + 1]).unwrap_or(3);
+            let t = (v - x[i]) / wide[i];
+            y[i] * (1.0 + 2.0 * t) * (1.0 - t).powi(2)
+                + slope[i] * wide[i] * t * (1.0 - t).powi(2)
+                + y[i + 1] * t * t * (3.0 - 2.0 * t)
+                + slope[i + 1] * wide[i] * t * t * (t - 1.0)
+        });
+        Some(Look { tone, colour, warmth: warmth.sqrt() })
+    }
+
+    fn give(&self, c: [f32; 3]) -> [f32; 3] {
+        let old = bright(c).clamp(0.0, 255.0);
+        let i = old as usize;
+        let new = self.tone[i] + (self.tone[i + 1] - self.tone[i]) * old.fract();
+        // The same factor for all three keeps the colour of the skin.
+        let c = c.map(|v| v * (new / old.max(1.0)).min(LOOK_LIFT));
+        let grey = bright(c);
+        let [r, g, b] = c.map(|v| grey + (v - grey) * self.colour);
+        [r * self.warmth, g, b / self.warmth].map(|v| v.clamp(0.0, 255.0))
+    }
+}
+
+/// A stored picture as the phone shows it: all of them with the same soft light, contrast and warm colours.
+/// Only the two colours of every block change.
+pub fn styled(stored: &[u8]) -> Box<[u8]> {
     let mut out: Box<[u8]> = stored.into();
     if stored.len() != RAW_LEN {
         return out;
@@ -435,23 +521,10 @@ pub fn brighten(stored: &[u8]) -> Box<[u8]> {
             }
         }
     }
-    let total = seen.iter().map(|s| s.1).sum::<f32>().max(1.0);
-    let (mut lo, mut hi) = PHONE_GAIN;
-    for _ in 0..10 {
-        let g = (lo + hi) / 2.0;
-        let mean = seen
-            .iter()
-            .map(|&(c, n)| {
-                let p = lifted(c, g);
-                (0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]) * n
-            })
-            .sum::<f32>()
-            / total;
-        if mean < PHONE_LUMA { lo = g } else { hi = g }
-    }
+    let Some(look) = Look::of(seen) else { return out };
     for o in (0..RAW_LEN).step_by(8) {
         let (a, b, mut dots) = block(o);
-        let (mut na, mut nb) = (pack(lifted(unpack(a), hi)), pack(lifted(unpack(b), hi)));
+        let (mut na, mut nb) = (pack(look.give(unpack(a))), pack(look.give(unpack(b))));
         // Which of the two is larger is also the block's kind, so it has to stay that way.
         if a > b {
             if na < nb {
@@ -520,40 +593,66 @@ mod tests {
     }
 
     #[test]
-    fn phone_shows_pictures_brighter_and_keeps_every_block_as_it_is() {
+    fn phone_gives_every_picture_the_same_look_and_keeps_every_block_as_it_is() {
+        // How bright the dots in the middle are: dark ones, half of them, light ones.
         let light = |v: &[[f32; 3]]| {
-            v.iter().map(|p| 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]).sum::<f32>() / v.len() as f32
+            let mut l: Vec<f32> = v.iter().map(|&p| bright(p)).collect();
+            l.sort_by(f32::total_cmp);
+            LOOK_LIGHT.map(|(share, _)| l[((l.len() - 1) as f32 * share) as usize])
         };
-        // A night picture with a soft gradient, one like a day at the beach, and a black one.
+        // A night picture with a soft gradient, one in the evening, and one like a day at the beach.
         let picture = |top: usize| -> Vec<u8> {
             let rgb: Vec<[u8; 3]> = (0..W * H)
                 .map(|i| {
-                    let v = (top / 2 + (i % W) * top / (2 * W) + (i / W % 7) * top / 40) as u8;
-                    [v, v / 5 * 4, v / 3 * 2]
+                    let v = (top / 4 + (i / W) * top / (2 * H) + (i / W % 7) * top / 40) as u8;
+                    [v, v / 5 * 3, v / 2]
                 })
                 .collect();
             tile(&encode_bc1(&rgb))
         };
-        for (top, wanted) in [(60, 105.0..140.0), (110, 115.0..140.0), (215, 140.0..200.0)] {
+        for top in [30, 60, 110, 230] {
             let before = picture(top);
-            let after = brighten(&before);
+            let after = styled(&before);
             assert_eq!(after.len(), before.len());
-            let (b, a) = (dots(&before), dots(&after));
-            assert!(light(&a) > light(&b) + 5.0 && wanted.contains(&light(&a)), "{top}: {} {}", light(&b), light(&a));
-            // No dot gets darker (but for rounding), so no block changed its kind or its order.
-            assert!(b.iter().zip(&a).all(|(b, a)| (0..3).all(|i| a[i] > b[i] - 9.0)));
+            let (b, a) = (light(&dots(&before)), light(&dots(&after)));
+            for i in 0..3 {
+                let wanted = LOOK_LIGHT[i].1;
+                // Dark ones all the way, bright ones half of it.
+                let to = if b[i] > wanted { (b[i] + wanted) / 2.0 } else { wanted.min(b[i] * LOOK_LIFT) };
+                assert!((a[i] - to).abs() < 16.0, "{top}, {i}: {b:?} {a:?}");
+            }
+            assert!(a[0] < a[1] && a[1] < a[2], "{a:?}");
+            // Shown like that already, a dark one stays as it is.
+            if top == 60 {
+                let again = light(&dots(&styled(&after)));
+                assert!((0..3).all(|i| (again[i] - a[i]).abs() < 8.0), "{a:?} {again:?}");
+            }
         }
         let black = vec![0u8; RAW_LEN];
-        assert_eq!(*brighten(&black), *black);
+        assert_eq!(*styled(&black), *black);
         // A see-through dot stays one, and two colours that become one stay what they were.
         let mut odd = picture(60);
         odd[..8].copy_from_slice(&[1, 0, 2, 0, 0b1110_0100, 0, 0, 0]);
         odd[8..16].copy_from_slice(&[0xFF, 0xFF, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
-        let after = brighten(&odd);
+        let after = styled(&odd);
         let c = |o: usize| u16::from_le_bytes([after[o], after[o + 1]]);
         assert!(c(0) <= c(2) && after[4] >> 6 == 3);
         assert!(c(8) > c(10) || after[12..16] == [0; 4]);
-        assert_eq!(*brighten(&[1, 2, 3]), [1, 2, 3]);
+        assert_eq!(*styled(&[1, 2, 3]), [1, 2, 3]);
+    }
+
+    /// `VISF_TEST_PEOPLE`: the player's list; its pictures are only read. Writes them as the phone shows them.
+    #[test]
+    #[ignore = "requires saved photos, writes to VISF_PANEL_OUT"]
+    fn draw_photo_look() {
+        let dir = std::path::PathBuf::from(std::env::var("VISF_TEST_PEOPLE").unwrap());
+        let out = std::env::var("VISF_PANEL_OUT").unwrap();
+        for f in std::fs::read_dir(dir.parent().unwrap()).unwrap().flatten() {
+            let name = f.file_name().into_string().unwrap();
+            if name.starts_with("portrait-") && name.ends_with(".bc1") {
+                std::fs::write(format!("{out}/{name}"), styled(&std::fs::read(f.path()).unwrap())).unwrap();
+            }
+        }
     }
 
     #[test]

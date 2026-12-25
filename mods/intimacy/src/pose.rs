@@ -361,6 +361,15 @@ pub fn pump_locked(now: u64) -> Option<String> {
     Some(format!("\"{}\" doesn't work here.", c.name))
 }
 
+/// She was moved on purpose: that is not her swaying.
+pub fn moved() {
+    if let Ok(mut s) = STATE.lock()
+        && let Some(h) = s.hold.as_mut()
+    {
+        h.head = None;
+    }
+}
+
 /// Script thread, under the natives lock: she may move again.
 pub fn release_locked() {
     let Some(mut h) = STATE.lock().ok().and_then(|mut s| s.hold.take()) else { return };

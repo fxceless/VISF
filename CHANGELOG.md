@@ -13,8 +13,9 @@
 - In the changing room **X / F** takes off what she wears in that place, her own clothes too. Underwear is shown without what goes over it, and **Y / R** chooses between wearing it under the skirt, pants or dress and without them. Pants, shorts and skirts replace each other.
 - The body sliders have the names of what they change (breasts bigger, hip width, thigh muscle and so on). All 56 controls have a slider of their own, so "more" and "less" of something can be mixed. The body page shows her without clothes; **X / F** shows them again. Which control is which: SixNG's reading of the game's body shapes, through Modmee (GPL-3.0).
 - **Options**, **Flirt** and **Spend Time** stay on the screen while LT is held on somebody. The game used to hide them for that time.
-- Photos in the Strangers app are shown much brighter, dark ones most, so they are easy to see on the small screen. The saved photos stay as they are. **Bright Phone Photos** in the settings turns it off.
-- Every photo starts closer: half from the side, from the hair to the thighs. Move the camera back with the right stick (W / S) for all of her. The changing room still starts with the whole body.
+- All photos in the Strangers app are shown with the same soft light, contrast and warm colours, so dark ones can be seen on the small screen. The saved photos stay as they are. **Photo Look** in the settings turns it off.
+- Move and turn people for a new photo: the left stick (arrow keys) moves them, away from a wall or from you, and **LB / RB** (Q / E) turns them. The camera comes along. They stop at walls, furniture and ledges.
+- **Scene Lights**: 13 lights around you during a scene, low and high on every side, that move with you. **LB + RT** or **G** goes through off, low, medium, high and very high; the settings have it too.
 - Messages wait until a photo is taken, so they are no longer in the picture.
 - A new photo is taken the moment you press the button, and you can go on while it is saved. It used to hide the buttons and wait half a second first, and to ignore a press while she was still turning.
 - Holding Shift while typing a new name always gives a capital letter. At the start of a word it used to give a small one.

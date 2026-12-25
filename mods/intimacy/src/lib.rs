@@ -48,6 +48,7 @@ mod pester;
 mod phone;
 mod prompt;
 mod rva;
+mod scene_light;
 mod skeleton;
 mod strangers;
 mod strangers_frame;
@@ -289,6 +290,12 @@ pub(crate) fn is_enabled() -> bool {
 
 pub(crate) fn is_scene_active() -> bool {
     SCENE_ACTIVE.load(Ordering::Acquire)
+}
+
+/// Everybody in the running scene, 0 for nobody. `None` without one, or when it is just being changed.
+pub(crate) fn scene_peds() -> Option<[usize; 3]> {
+    let s = SESSION.try_lock().ok()?;
+    s.active.then(|| [s.actor0, s.actor1, s.guests.as_ref().map_or(0, |g| g.second.ped)])
 }
 
 pub(crate) fn is_kbm_input_active() -> bool {
@@ -1631,6 +1638,12 @@ fn tick_frame() {
     let input = strangers_studio::Input {
         turn: rx + axis(b'D', b'A'),
         zoom: ry + axis(b'W', b'S'),
+        walk: (lx + axis(0x27, 0x25), ly + axis(0x26, 0x28)),
+        spin: [(gamepad::BTN_RB, b'E', 1.0), (gamepad::BTN_LB, b'Q', -1.0)]
+            .into_iter()
+            .filter(|&(button, key, _)| pad.held(button) || keys.held(key as i32))
+            .map(|(_, _, way)| way)
+            .sum(),
         dir,
         take: pad.held(gamepad::BTN_A) || keys.held(VK_RETURN as i32),
         prev_tab: hit(gamepad::BTN_LB, b'Q' as i32),
@@ -2212,6 +2225,13 @@ fn tick_frame() {
         scene_toast("CAMERA", &lbl, 2.5);
         tracing::info!("intimacy: camera -> {lbl}");
     }
+    if (pad.pressed(gamepad::BTN_RT) && pad.held(gamepad::BTN_LB) && !pad.held(gamepad::BTN_RB))
+        || keys.pressed(b'G' as i32)
+    {
+        let name = scene_light::next();
+        scene_toast("LIGHTS", name, 2.0);
+        tracing::info!("intimacy: scene lights -> {name}");
+    }
     if check_kb_scene(keybinds::Action::CycleOutfit, &mut wheel_consumed)
         || pad_act_ex(keybinds::PadAction::CycleOutfit, scene_mods)
     {
@@ -2725,6 +2745,15 @@ fn register_switches() {
     });
     register_choice(Choice {
         group: "Intimacy",
+        key: "intimacy.scene_lights",
+        label: "Scene Lights",
+        help: "13 lights around you during a scene, low and high on every side. They move with you. LB+RT or G changes them while a scene runs.",
+        values: scene_light::labels,
+        get: scene_light::level,
+        set: scene_light::set_level,
+    });
+    register_choice(Choice {
+        group: "Intimacy",
         key: "intimacy.vocal_intensity",
         label: "Vocal Intensity",
         help: "Soft keeps the original voices. Normal adds occasional screams and grunts as scenes heat up. Wild adds them early and more often.",
@@ -2750,11 +2779,11 @@ fn register_switches() {
     });
     register(Switch {
         group: "Intimacy",
-        key: "intimacy.bright_photos",
-        label: "Bright Phone Photos",
-        help: "Shows the photos in Strangers much brighter on the phone. The saved photos stay as they are. Restart the game if a change doesn't show.",
-        get: strangers_textures::bright,
-        set: strangers_textures::set_bright,
+        key: "intimacy.photo_look",
+        label: "Photo Look",
+        help: "Shows all photos in Strangers with the same soft light, contrast and warm colours. The saved photos stay as they are. Restart the game if a change doesn't show.",
+        get: strangers_textures::look,
+        set: strangers_textures::set_look,
     });
     register_choice(Choice {
         group: "Intimacy",

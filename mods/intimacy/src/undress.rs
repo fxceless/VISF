@@ -2583,7 +2583,8 @@ pub(crate) fn with_natives_lock(f: impl FnOnce()) {
 pub(crate) fn pump_under_natives_lock() {
     let undress_work = HAS_WORK.load(Ordering::Acquire);
     let escort_t0 = crate::escort::has_tid0_work();
-    if !undress_work && !escort_t0 {
+    let light_work = crate::scene_light::has_script_work();
+    if !undress_work && !escort_t0 && !light_work {
         return;
     }
     with_natives_lock(|| {
@@ -2593,6 +2594,9 @@ pub(crate) fn pump_under_natives_lock() {
         }
         if escort_t0 || crate::escort::has_tid0_work() {
             unsafe { crate::escort::pump_tid0_locked(now) };
+        }
+        if light_work {
+            crate::scene_light::pump_script_thread_locked(now);
         }
     });
 }
@@ -2936,6 +2940,7 @@ fn pump_script_work_locked() {
     let strip_club_work = crate::strip_club::has_script_work();
     let strangers_work = crate::strangers::has_script_work();
     let focus_work = crate::focus::has_script_work();
+    let light_work = crate::scene_light::has_script_work();
     if undress_work
         || bootycall_work
         || fappages_prompt_work
@@ -2945,6 +2950,7 @@ fn pump_script_work_locked() {
         || strip_club_work
         || strangers_work
         || focus_work
+        || light_work
     {
         let entered = IN_HOOK.with(|f| {
             if f.get() {
@@ -2982,6 +2988,9 @@ fn pump_script_work_locked() {
             }
             if strangers_work {
                 crate::strangers::pump_script_thread_locked(crate::now_ms());
+            }
+            if light_work {
+                crate::scene_light::pump_script_thread_locked(crate::now_ms());
             }
             IN_HOOK.with(|f| f.set(false));
         }
