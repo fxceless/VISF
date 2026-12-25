@@ -22,7 +22,7 @@ const ICON_SLOT: usize = CAPACITY + 1;
 const COUNT: usize = CAPACITY + 2;
 
 // The queues retain borrowed memory asynchronously. Publish one immutable
-// allocation per slot until process exit (at most 31 * 256 KiB). On deletion
+// allocation per slot until process exit (at most CAPACITY * 256 KiB). On deletion
 // hide the old bytes immediately and retire that slot until next launch.
 struct Picture {
     data: OnceLock<Box<[u8]>>,
@@ -442,7 +442,7 @@ fn try_install(base: usize) -> Result<(), String> {
         bbc_mods::host::write_slot(base + FACTORY_IMPORT, get_factory as *const () as usize)?;
     }
     INSTALLED.store(true, Ordering::Release);
-    tracing::info!("intimacy/strangers: 33 native phone texture ranges indexed");
+    tracing::info!("intimacy/strangers: {COUNT} native phone texture ranges indexed");
     Ok(())
 }
 
@@ -752,6 +752,10 @@ mod tests {
         let game = PathBuf::from(std::env::var_os("VISF_TEST_GAME").unwrap());
         for name in ["ttdb_ui.ttpf", "ttdb_ui.ttpf.bbc-orig"] {
             let path = game.join("data/ttdb/ui").join(name);
+            // The second one is only there where the patcher ran on the game folder itself.
+            if name.ends_with("orig") && !path.exists() {
+                continue;
+            }
             let table = index(&path).expect("read UI table");
             let mut found = [false; COUNT];
             for c in table {

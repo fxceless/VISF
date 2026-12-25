@@ -983,6 +983,12 @@ pub unsafe fn apply_contact_outfit_locked(ped: usize, off: &[Piece], on: &[Piece
     unsafe { put_pieces_atomic_locked(ped, &steps) }
 }
 
+/// Clothes made for another body are left out by the game until their tag is allowed.
+/// Called under the natives lock.
+pub unsafe fn allow_piece_locked(item: u32, variant: u32) {
+    unsafe { whitelist_nude_token_locked(base(), item, variant) };
+}
+
 fn piece_should_strip_for(p: Piece, level: StripLevel, is_mandy: bool) -> bool {
     match level {
         StripLevel::None => false,
@@ -1124,7 +1130,7 @@ fn required_male_pieces(profile: MaleNudeProfile, cur_worn: &[Piece], level: Str
 /// and adding skin-tone-matched nipples/areolas + `fr1` female genitals (for female NPCs) or
 /// skin-tone-matched `mr1` male genitals (for non-Jason male NPCs) with `BASE_VARIANT`.
 pub fn request_strip(ped: usize, level: StripLevel, is_female: bool) {
-    if level == StripLevel::None || !is_ped_live(ped) {
+    if level == StripLevel::None || !is_ped_live(ped) || !crate::adults::is_confirmed(ped) {
         return;
     }
     let is_local_stage_shift =

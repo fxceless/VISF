@@ -2484,7 +2484,9 @@ unsafe fn pump_guest_locked(
             unsafe { reset_state_for_world_teardown_locked(&mut st, "unknown protagonist on adopt") };
             return;
         };
-        if is_on_mission() || is_ped_dead_or_dying(player) || !is_ped_live(ped) || is_ped_dead_or_dying(ped) {
+        if is_on_mission() || is_ped_dead_or_dying(player) || !is_ped_live(ped) || is_ped_dead_or_dying(ped)
+            || !crate::adults::is_confirmed(ped)
+        {
             unsafe { cleanup_all_locked(&mut st, false, "ineligible state on adopt") };
             return;
         }
@@ -2500,7 +2502,7 @@ unsafe fn pump_guest_locked(
 
         let profile = crate::undress::detect_female_profile_for_ped(ped);
         crate::undress::register_ped_nude_profile(ped, profile);
-        let display_name = crate::strangers::remember(ped, model_key, mpos, is_club).unwrap_or(display_name);
+        let display_name = crate::strangers::remember(ped, model_key, mpos, is_club, protag).unwrap_or(display_name);
 
         let spec = CompanionSpec {
             display_name,

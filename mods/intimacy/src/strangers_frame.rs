@@ -102,16 +102,46 @@ fn sample(src: &[u8], pitch: usize, w: usize, h: usize) -> Option<Vec<[u8; 3]>> 
     if w == 0 || h != 2 * w || pitch < w * 4 || pitch.checked_mul(h)? > src.len() {
         return None;
     }
+    // Every source pixel counts by how much of it falls into the target pixel (blends when enlarging):
+    // picking single pixels made edges and hair jagged.
+    let (cols, rows) = (spans(w, W), spans(h, H));
     let mut out = Vec::with_capacity(W * H);
-    for y in 0..H {
-        let row = ((2 * y + 1) * h / (2 * H)) * pitch;
-        for x in 0..W {
-            let p = row + ((2 * x + 1) * w / (2 * W)) * 4;
-            out.push([src[p + 2], src[p + 1], src[p]]);
+    for row in &rows {
+        for col in &cols {
+            let mut sum = [0.0f32; 3];
+            for &(y, wy) in row {
+                for &(x, wx) in col {
+                    let p = y * pitch + x * 4;
+                    for c in 0..3 {
+                        sum[c] += src[p + 2 - c] as f32 * wx * wy;
+                    }
+                }
+            }
+            out.push(sum.map(|v| (v + 0.5) as u8));
         }
     }
     // A protected or blank surface must not replace a good portrait.
     out.iter().any(|p| p.iter().any(|&v| v > 8)).then_some(out)
+}
+
+/// For each of `to` pixels: the source pixels it is made of and their share.
+fn spans(from: usize, to: usize) -> Vec<Vec<(usize, f32)>> {
+    let step = from as f32 / to as f32;
+    let reach = step.max(1.0);
+    (0..to)
+        .map(|i| {
+            let mid = (i as f32 + 0.5) * step;
+            let first = (mid - reach).floor().max(0.0) as usize;
+            let last = ((mid + reach).ceil() as usize).min(from);
+            let mut v: Vec<(usize, f32)> = (first..last)
+                .map(|x| (x, 1.0 - (x as f32 + 0.5 - mid).abs() / reach))
+                .filter(|p| p.1 > 0.0)
+                .collect();
+            let total: f32 = v.iter().map(|p| p.1).sum();
+            v.iter_mut().for_each(|p| p.1 /= total);
+            v
+        })
+        .collect()
 }
 
 /// Runs on a fresh mod worker. Close the session before encoding or writing anything.
@@ -304,8 +334,10 @@ mod tests {
         assert!(read_crop(&device, &context, &texture, 641, 400).is_none());
         let rgb = read_crop(&device, &context, &texture, 640, 400).unwrap();
         assert_eq!(rgb.len(), W * H);
-        assert!(rgb[..W * H / 2].iter().all(|&p| p == [0, 255, 0]));
-        assert!(rgb[W * H / 2..].iter().all(|&p| p == [0, 0, 255]));
+        // Not a trace of the red around it; only the seam in the middle blends.
+        assert!(rgb.iter().all(|p| p[0] == 0));
+        assert!(rgb[..W * (H / 2 - 4)].iter().all(|&p| p == [0, 255, 0]));
+        assert!(rgb[W * (H / 2 + 4)..].iter().all(|&p| p == [0, 0, 255]));
     }
 
     #[test]

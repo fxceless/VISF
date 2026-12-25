@@ -1860,6 +1860,11 @@ pub fn is_jason_ped(ped: usize) -> bool {
     unsafe { rd::<usize>(ped + ENT_MODEL_INFO_OFF) == Some(jason_rec) }
 }
 
+/// Jason or Lucia.
+pub fn is_protagonist_ped(ped: usize) -> bool {
+    is_jason_ped(ped) || is_lucia_ped(ped)
+}
+
 /// Returns true if `ped` is `player_zero` (Lucia).
 pub fn is_lucia_ped(ped: usize) -> bool {
     let Some(lucia_rec) = lookup_model_record(LUCIA_MODEL_KEY) else { return false };
@@ -1934,6 +1939,24 @@ pub fn item_def_exists(item: u32) -> bool {
         let f: extern "win64" fn(u8, u32) -> usize = std::mem::transmute(b + RVA_ITEM_DEF);
         f(0, item) != 0
     }
+}
+
+/// The game's record of `item`.
+pub fn item_def(item: u32) -> Option<usize> {
+    let b = base();
+    if b == 0 {
+        return None;
+    }
+    unsafe {
+        let f: extern "win64" fn(u8, u32) -> usize = std::mem::transmute(b + RVA_ITEM_DEF);
+        let def = f(0, item);
+        (is_valid_ptr(def) && rd::<u32>(def)? == item).then_some(def)
+    }
+}
+
+/// The place on the body `item` takes, if the game has it.
+pub fn item_slot(item: u32) -> Option<u32> {
+    unsafe { rd::<u32>(item_def(item)? + 0x18) }.filter(|&s| s != 0)
 }
 
 /// Requests streaming of the exact nude body/genital/nipple packs required by `target_ped`'s model
@@ -5548,6 +5571,18 @@ pub fn ped_model_key64(ped: usize) -> Option<u64> {
     }
     let k = unsafe { rd::<u64>(mi + MI_KEY64_OFF)? };
     (k != 0).then_some(k)
+}
+
+/// A finite float from the model info of `ped`.
+pub fn ped_model_float(ped: usize, off: usize) -> Option<f32> {
+    if !is_ped_live(ped) {
+        return None;
+    }
+    let mi = unsafe { rd::<usize>(ped + ENT_MODEL_INFO_OFF)? };
+    if !is_valid_ptr(mi) {
+        return None;
+    }
+    unsafe { rd::<f32>(mi + off) }.filter(|v| v.is_finite())
 }
 
 /// 100% native, TLS-free lookup of the live `CPed*` seated in `veh`'s `seat` (`-1` = driver,

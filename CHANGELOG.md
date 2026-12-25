@@ -1,5 +1,15 @@
 # VISF Changelog
 
+## Unreleased
+
+### Strangers for Lucia, and a changing room
+
+- Lucia has her own **Strangers** list and can flirt with women on the street and in the club. A contact can be sent or copied between Jason's and Lucia's phones.
+- **Change outfit & body** on a card opens a changing room, laid out like the game's own wardrobe, the next time she is with you: the game's sections in its order, **Wear Style**, **Show / Hide T-Shirt**, and sliders for her body. Her look is saved and comes back on every visit.
+- Up to 52 contacts (was 31). Cards scroll with Up / Down, the left stick or the mouse wheel.
+- Portraits are sharper, wait for the picture to settle, and are brightened when it is dark. Photos taken before stay as they are until you retake them.
+- Flirting, contacts, scenes, clubs and escorts check the person against the game's adult and child models, heads and clothes. Anyone who can't be confirmed as an adult is refused.
+
 ## v0.1.33-wip (2026-12-24)
 
 ### Lucia’s phone

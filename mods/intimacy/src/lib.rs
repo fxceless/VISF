@@ -16,8 +16,11 @@
 //! - `Numpad 1` / `Numpad 3`: Adjust Jason's erection angle down / up (`-35..+45 deg`)
 //! - `F10` or `Backspace`: End scene cleanly, restore outfits & camera, hand mission back cleanly
 
+mod adults;
+mod adults_table;
 mod ambient;
 mod audio;
+mod body;
 mod bootycall;
 mod camera;
 mod coexist;
@@ -26,6 +29,8 @@ mod escort;
 mod face;
 mod fappages;
 mod female_skin_table;
+mod fitting;
+mod fitting_panel;
 mod flirt;
 mod furniture;
 mod furniture_catalog;
@@ -49,6 +54,8 @@ mod strangers_studio;
 mod strangers_textures;
 mod strip_club;
 mod undress;
+mod wardrobe_live;
+mod wardrobe_table;
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -725,6 +732,11 @@ fn start_scene(
     lock_veh: Option<usize>,
     car_constraint: Option<furniture::CarSceneConstraint>,
 ) -> bool {
+    // Every scene of the mod starts here, whoever picked the people in it.
+    if ![actor0, actor1].into_iter().chain(guests.map(|g| g.second.ped)).all(adults::is_confirmed) {
+        adults::refuse_scene();
+        return false;
+    }
     let anchor_filter = if guests.is_none() && player_is_actor1 && bootycall::is_female_guest(actor0) {
         if !matches!(anchor_filter, None | Some("bed")) || lock_veh.is_some() { return false; }
         Some("pair_ff")
@@ -1538,13 +1550,23 @@ fn tick_frame() {
         || pole_cam_orbit;
     mouse::set_capture(want_mouse);
 
-    if foreground && !active && !game_paused && pester::is_strangers_deck_open()
-        && (pad.pressed(gamepad::BTN_Y) || keys.pressed(0x2E)) {
-        pester::on_remove_pressed(now);
-    }
-    if foreground && !active && !game_paused && pester::is_strangers_deck_open()
-        && (pad.pressed(gamepad::BTN_X) || keys.pressed(b'R' as i32)) {
-        pester::on_new_photo_pressed(now);
+    if foreground && !active && !game_paused && pester::is_strangers_deck_open() {
+        use pester::CardAction::{Copy, Remove, Send};
+        for (button, key, action) in [
+            (gamepad::BTN_Y, 0x2E, Remove),
+            (gamepad::BTN_LB, b'G' as i32, Send),
+            (gamepad::BTN_RB, b'C' as i32, Copy),
+        ] {
+            if pad.pressed(button) || keys.pressed(key) {
+                pester::on_card_action(action, now);
+            }
+        }
+        if pad.pressed(gamepad::BTN_X) || keys.pressed(b'R' as i32) {
+            pester::on_new_photo_pressed(now);
+        }
+        if pad.pressed(gamepad::BTN_RTHUMB) || keys.pressed(b'O' as i32) {
+            pester::on_outfit_pressed(now);
+        }
     }
     let (rx, ry) = pad.right_stick();
     let axis = |plus: u8, minus: u8| keys.held(plus as i32) as i8 as f32 - keys.held(minus as i32) as i8 as f32;
@@ -1560,6 +1582,42 @@ fn tick_frame() {
     // Both stand still for the picture: no other prompt or shortcut gets these buttons.
     if strangers_studio::owns_input() {
         return;
+    }
+    let (lx, ly) = pad.left_stick();
+    let arrow = |button: u32, key: i32, stick: bool| pad.held(button) || keys.held(key) || stick;
+    let dir = [
+        arrow(gamepad::BTN_DPAD_UP, 0x26, ly > 0.6),
+        arrow(gamepad::BTN_DPAD_DOWN, 0x28, ly < -0.6),
+        arrow(gamepad::BTN_DPAD_LEFT, 0x25, lx < -0.6),
+        arrow(gamepad::BTN_DPAD_RIGHT, 0x27, lx > 0.6),
+    ];
+    let hit = |button: u32, key: i32| foreground && (pad.pressed(button) || keys.pressed(key));
+    fitting::tick(
+        now,
+        active,
+        fitting::Input {
+            turn: rx + axis(b'D', b'A'),
+            zoom: ry + axis(b'W', b'S'),
+            dir,
+            prev_tab: hit(gamepad::BTN_LB, b'Q' as i32),
+            next_tab: hit(gamepad::BTN_RB, b'E' as i32),
+            pick: hit(gamepad::BTN_A, VK_RETURN as i32),
+            undo: hit(gamepad::BTN_X, b'F' as i32),
+            layer: hit(gamepad::BTN_Y, b'R' as i32),
+            back: hit(gamepad::BTN_B, 0x08),
+        },
+    );
+    if fitting::owns_input() {
+        return;
+    }
+    if foreground && !active && !game_paused && pester::is_strangers_deck_open() {
+        pester::scroll_strangers(
+            dir[0],
+            dir[1],
+            keys.pressed(keybinds::VK_WHEEL_UP),
+            keys.pressed(keybinds::VK_WHEEL_DOWN),
+            now,
+        );
     }
 
     let fappages_book_visible = !active && !game_paused && fappages::wants_book_prompt();
@@ -2636,16 +2694,16 @@ fn register_switches() {
     register(Switch {
         group: "Intimacy",
         key: "intimacy.flirt",
-        label: "Club & Street Flirting (Jason)",
-        help: "Show native Flirt prompts on women in Vice City clubs & on the streets — smooth or bold lines with real rejection odds; take her home if she's into you!",
+        label: "Club & Street Flirting",
+        help: "Show native Flirt prompts on women in Vice City clubs & on the streets — smooth or bold lines with real rejection odds; take her home if she's into you! Works as Jason and as Lucia.",
         get: || flirt::is_enabled(),
         set: |on| flirt::set_enabled(on),
     });
     register(Switch {
         group: "Intimacy",
         key: "intimacy.strangers",
-        label: "Strangers (Jason's Phone)",
-        help: "Save contacts after Jason flirts. Takes one portrait from the game window only. Stored on this PC. Turn off to hide the app and stop saving.",
+        label: "Strangers (Phone App)",
+        help: "Save contacts after Jason or Lucia flirts. Each has a list, and can send or copy people to the other. Takes one portrait from the game window only. Stored on this PC. Turn off to hide the app and stop saving.",
         get: strangers::enabled,
         set: strangers::set_enabled,
     });
@@ -2653,7 +2711,7 @@ fn register_switches() {
         group: "Intimacy",
         key: "intimacy.flirt_difficulty",
         label: "Flirt Rejection Chance",
-        help: "Adjust how often club & street women reject Jason's flirting (Pester dating app matches NEVER reject).",
+        help: "Adjust how often club & street women reject your flirting (Pester dating app matches NEVER reject).",
         values: || flirt::FlirtDifficulty::labels().iter().map(|&s| s.to_owned()).collect(),
         get: || flirt::difficulty_idx(),
         set: |i| flirt::set_difficulty_idx(i),

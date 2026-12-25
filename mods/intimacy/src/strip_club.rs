@@ -1289,6 +1289,10 @@ pub fn start_apartment_lap_dance(
     {
         return false;
     }
+    if !crate::adults::is_confirmed(client_ped) {
+        crate::adults::refuse_scene();
+        return false;
+    }
     let now = crate::now_ms();
     let Ok(mut st) = STATE.lock() else {
         return false;
@@ -1760,7 +1764,7 @@ fn scan_nearest_club_patron(
         if declined.iter().any(|&(p, until)| p == ped && now_ms < until) {
             return;
         }
-        if !is_ped_male_human(ped) {
+        if !is_ped_male_human(ped) || !crate::adults::is_confirmed(ped) {
             return;
         }
         if best.is_none_or(|(_, _, bd)| d < bd) {
@@ -2769,7 +2773,7 @@ pub fn tick_frame(game_foreground: bool, game_paused: bool, scene_active: bool) 
                     if st.crowd.iter().any(|c| c.ped == ped) || found_new.iter().any(|&(_, p)| p == ped) {
                         return;
                     }
-                    if is_ped_male_human(ped) {
+                    if is_ped_male_human(ped) && crate::adults::is_confirmed(ped) {
                         found_new.push((d, ped));
                     }
                 });

@@ -170,13 +170,25 @@ Thanks to [mxft](https://github.com/mxft) for [#124](https://github.com/fxceless
 
 ---
 
-## Strangers on Jason’s phone
+## Strangers on Jason’s and Lucia’s phones
 
-Strangers is included in the normal mod DLL for stock VODKA and LARP. It needs no separate setup or texture patch. In **Mod Settings → Intimacy**, turn on **Intimacy Framework** and **Strangers (Jason's Phone)**. Strangers is off by default. Leave **Club & Street Flirting (Jason)** on to meet new contacts.
+Strangers is included in the normal mod DLL for stock VODKA and LARP. It needs no separate setup or texture patch. In **Mod Settings → Intimacy**, turn on **Intimacy Framework** and **Strangers (Phone App)**. Strangers is off by default. Leave **Club & Street Flirting** on to meet new contacts.
 
-After a successful flirt, open Strangers on Jason's phone. Like a card to message the contact through WhatUp! and invite her back in her saved outfit. Press **Y** or **Delete** twice on a card to remove it. Restart to reuse a deleted slot.
+Jason and Lucia each have their own list, and both can flirt with women. After a successful flirt, open Strangers on the phone. Like a card to message the contact through WhatUp! and invite her back in her saved look. Move through the cards with **Up / Down**, the left stick or the mouse wheel.
 
-Up to 31 contacts and their portraits stay in the local `strangers` folder beside the runner. A portrait uses one frame from the focused game window only. If Windows blocks capture or the game loses focus, the contact stays saved without a new photo.
+| On a card | Keyboard | Controller |
+| --- | --- | --- |
+| Remove (press twice) | `Delete` | `Y` |
+| Take a new photo | `R` | `X` |
+| Change outfit & body | `O` | `R3` |
+| Send to the other phone (press twice) | `G` | `LB` |
+| Copy to the other phone (press twice) | `C` | `RB` |
+
+**Changing room.** Choose *Change outfit & body* and meet up with her. Once she is with you and the phone is away, a screen laid out like the game's own wardrobe opens. Its sections, their names and their order are read from the game's wardrobe list; pieces that list leaves out follow under *More …*, then hair, make-up and tattoos, and sliders for her body. **Left / Right** goes through the colours, **LB / RB** (`Q` / `E`) to the next garment, **Up / Down** changes the **Wear Style** (hood up, open, sleeves rolled), **Y** (`R`) hides or shows the shirt under it, **A** (`Enter`) wears it or takes it off, **B** (`Backspace`) goes back. Leaving keeps the look, and she wears it every time she comes over. **X** (`F`) on the first page leaves with what she came in with.
+
+Up to 52 contacts and their portraits stay in the local `strangers` folder beside the runner. A portrait uses one frame from the focused game window only, and dark pictures are brightened. If Windows blocks capture or the game loses focus, the contact stays saved without a new photo. An older VISF version can't change a list saved by this one, so keep a copy of the folder before going back.
+
+Only people VISF can confirm as adults, from the game's own data, can be flirted with, saved, invited or dressed.
 
 ## One-Time Texture Patches (1-Click — Zero Game Files Redistributed)
 
@@ -282,4 +294,4 @@ See [`tools/intimacy/README.md`](tools/intimacy/README.md) for converting Blende
 
 ## License
 
-Licensed under **GPL-3.0-or-later** ([`LICENSE`](LICENSE)). Contains zero copyrighted game files, textures, or executables.
+Licensed under **GPL-3.0-or-later** ([`LICENSE`](LICENSE)). The adults-only tables and the body control method are by **KLVS and Z-ROX**, through [Modmee](https://github.com/Modmee/modmee-character-editor) (GPL-3.0-or-later). Clothing names come from the VISE and Kerosene wardrobe catalog (MIT, [notices](mods/intimacy/THIRD-PARTY-wardrobe.md)). Contains zero copyrighted game files, textures, or executables.

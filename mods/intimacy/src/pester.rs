@@ -1418,8 +1418,17 @@ static LUCIA_MODE: AtomicBool = AtomicBool::new(false);
 /// The app was last opened from the Strangers tile: cards and chats come from the saved strangers.
 static STRANGERS_MODE: AtomicBool = AtomicBool::new(false);
 static STRANGERS_TILE_FOCUSED: AtomicBool = AtomicBool::new(false);
-static REMOVE_ARMED_CARD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
-static REMOVE_ARMED_MS: AtomicU64 = AtomicU64::new(0);
+/// Card and action of the first of two presses.
+static ARMED_CARD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
+static ARMED_MS: AtomicU64 = AtomicU64::new(0);
+
+/// What a card button does after a second press.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardAction {
+    Remove,
+    Send,
+    Copy,
+}
 
 #[inline]
 pub fn is_lucia_mode() -> bool {
@@ -1428,7 +1437,7 @@ pub fn is_lucia_mode() -> bool {
 
 #[inline]
 pub fn active_profiles() -> std::sync::Arc<[PesterProfile]> {
-    if !is_lucia_mode() && STRANGERS_MODE.load(Ordering::Acquire) {
+    if STRANGERS_MODE.load(Ordering::Acquire) {
         return crate::strangers::roster();
     }
     standard_profiles()
@@ -2026,7 +2035,7 @@ pub fn active_match_prompt_label() -> Option<String> {
 }
 
 pub fn is_strangers_deck_open() -> bool {
-    crate::strangers::enabled() && !is_lucia_mode() && STRANGERS_MODE.load(Ordering::Acquire)
+    crate::strangers::enabled() && STRANGERS_MODE.load(Ordering::Acquire)
         && VIEW_STATE.load(Ordering::Acquire) == PesterView::Swiping as u8
         && is_cellphone_active()
 }
@@ -2040,28 +2049,47 @@ pub fn on_new_photo_pressed(now_ms: u64) {
     }
 }
 
-/// Y / Delete on a stranger's card: the first press asks, the second one removes her.
-pub fn on_remove_pressed(now_ms: u64) {
+/// R3 / O on a stranger's card: change her outfit and body.
+pub fn on_outfit_pressed(now_ms: u64) {
+    let list = active_profiles();
+    let idx = ACTIVE_PROFILE_IDX.load(Ordering::Acquire).clamp(0, (list.len() - 1) as i32) as usize;
+    if list[idx].model_key != 0 {
+        crate::fitting::request(list[idx].display_name, list[idx].model_key, now_ms);
+    }
+}
+
+/// Remove, send or copy on a stranger's card: the first press asks, the second one does it.
+pub fn on_card_action(action: CardAction, now_ms: u64) {
     let list = active_profiles();
     let idx = ACTIVE_PROFILE_IDX.load(Ordering::Acquire).clamp(0, (list.len() - 1) as i32) as usize;
     if list[idx].model_key == 0 {
         return;
     }
-    // Second press within 4 s on the same card removes her; then it starts over, so one
-    // confirmation never removes more than one person.
-    let armed = REMOVE_ARMED_MS.swap(now_ms, Ordering::AcqRel);
-    let armed_card = REMOVE_ARMED_CARD.swap(idx, Ordering::AcqRel);
-    if armed == 0 || now_ms.saturating_sub(armed) > 4_000 || armed_card != idx || now_ms.saturating_sub(armed) < 250 {
-        if armed != 0 && now_ms.saturating_sub(armed) < 250 && armed_card == idx {
-            REMOVE_ARMED_MS.store(armed, Ordering::Release); // key repeat: ignore
+    // Second press of the same button within 4 s on the same card does it; then it starts over, so
+    // one confirmation never touches more than one person.
+    let card = idx * 4 + action as usize;
+    let armed = ARMED_MS.swap(now_ms, Ordering::AcqRel);
+    let armed_card = ARMED_CARD.swap(card, Ordering::AcqRel);
+    if armed == 0 || now_ms.saturating_sub(armed) > 4_000 || armed_card != card || now_ms.saturating_sub(armed) < 250 {
+        if armed != 0 && now_ms.saturating_sub(armed) < 250 && armed_card == card {
+            ARMED_MS.store(armed, Ordering::Release); // key repeat: ignore
             return;
         }
-        let text = format!("Press it again to remove {}.", list[idx].display_name);
+        let (name, to) = (list[idx].display_name, if is_lucia_mode() { "Jason" } else { "Lucia" });
+        let text = match action {
+            CardAction::Remove => format!("Press it again to remove {name}."),
+            CardAction::Send => format!("Press it again to send {name} to {to}. She leaves this phone."),
+            CardAction::Copy => format!("Press it again to put {name} on {to}'s phone too."),
+        };
         crate::undress::request_toast("STRANGERS", &text, 3.5);
         return;
     }
-    REMOVE_ARMED_MS.store(0, Ordering::Release);
-    crate::strangers::forget(list[idx].portrait_tex_id);
+    ARMED_MS.store(0, Ordering::Release);
+    match action {
+        CardAction::Remove => crate::strangers::forget(list[idx].portrait_tex_id),
+        CardAction::Send => crate::strangers::hand_over(list[idx].portrait_tex_id, false),
+        CardAction::Copy => crate::strangers::hand_over(list[idx].portrait_tex_id, true),
+    }
     load_profile_into_card(idx.min(active_profiles().len() - 1));
 }
 
@@ -2129,7 +2157,7 @@ pub fn register_labels() {
 }
 
 pub(super) fn close_pester_state() {
-    REMOVE_ARMED_MS.store(0, Ordering::Release);
+    ARMED_MS.store(0, Ordering::Release);
     let was_open = VIEW_STATE.swap(PesterView::Closed as u8, Ordering::AcqRel) != PesterView::Closed as u8;
     PENDING_CARD_NOTIFY.store(false, Ordering::Release);
     PENDING_MATCH_NOTIFY.store(false, Ordering::Release);
@@ -2317,7 +2345,7 @@ pub unsafe fn inject_homescreen_tile(b: usize, creator: usize, container: usize)
         return;
     }
     unsafe { inject_tile(b, creator, container, HASH_FIELD_PESTER_TILE) };
-    if !is_lucia_mode() && crate::strangers::enabled() {
+    if crate::strangers::enabled() {
         unsafe { inject_tile(b, creator, container, HASH_FIELD_STRANGERS_TILE) };
     }
 }
@@ -2414,6 +2442,7 @@ fn load_profile_into_card(idx: usize) {
     let rear_tex = if is_lucia_mode() { TEX_CONTACT_LUCIA } else { TEX_CONTACT_JASON };
     if let Some(slot) = crate::strangers::slot_of_tex(p.portrait_tex_id) {
         if let Some(detail) = crate::strangers::details(slot) {
+            let detail = format!("{} of {}. {detail}", list.len() - idx, list.len());
             bbc_mods::pause_entries::set_dynamic_label(TXT_PESTER_BIO_BASE + p.label_row(idx), Some(&detail));
         }
     }
@@ -2430,7 +2459,7 @@ fn load_profile_into_card(idx: usize) {
         root.dating.front_profile_tiled_tex_id = p.portrait_tex_id;
         root.dating.rear_profile_tiled_tex_id = rear_tex;
     }
-    REMOVE_ARMED_MS.store(0, Ordering::Release);
+    ARMED_MS.store(0, Ordering::Release);
     PENDING_CARD_NOTIFY.store(true, Ordering::Release);
 }
 
@@ -2459,13 +2488,44 @@ enum SwipeAction {
 
 #[inline]
 pub fn is_own_app(app_id: u32) -> bool {
-    app_id == PESTER_APP_ID || (app_id == STRANGERS_APP_ID && !is_lucia_mode() && crate::strangers::enabled())
+    app_id == PESTER_APP_ID || (app_id == STRANGERS_APP_ID && crate::strangers::enabled())
 }
 
 /// Pester goes down its list; Strangers goes from the newest person back to the oldest.
 fn next_card(cur: usize, len: usize) -> usize {
     let step = if STRANGERS_MODE.load(Ordering::Acquire) { len - 1 } else { 1 };
     (cur + step) % len
+}
+
+/// One card up (newer) or down (older) in the Strangers list, without going round at the ends.
+fn scrolled(cur: usize, len: usize, down: bool) -> usize {
+    if down { cur.saturating_sub(1) } else { (cur + 1).min(len - 1) }
+}
+
+/// D-pad, left stick, arrow keys (held: keeps going) or mouse wheel on the Strangers cards.
+pub fn scroll_strangers(up: bool, down: bool, wheel_up: bool, wheel_down: bool, now: u64) {
+    static NEXT_MS: AtomicU64 = AtomicU64::new(0);
+    if up == down {
+        NEXT_MS.store(0, Ordering::Release);
+    } else {
+        let next = NEXT_MS.load(Ordering::Acquire);
+        if next == 0 || now >= next {
+            NEXT_MS.store(now + if next == 0 { 420 } else { 190 }, Ordering::Release);
+            on_strangers_scroll(down);
+        }
+    }
+    if wheel_up != wheel_down {
+        on_strangers_scroll(wheel_down);
+    }
+}
+
+fn on_strangers_scroll(down: bool) {
+    let list = active_profiles();
+    let cur = ACTIVE_PROFILE_IDX.load(Ordering::Acquire).clamp(0, (list.len() - 1) as i32) as usize;
+    let next = scrolled(cur, list.len(), down);
+    if next != cur {
+        load_profile_into_card(next);
+    }
 }
 
 /// Pure classifier for `app_dating_main` (`PesterView::Swiping`) events (unit-tested offline).
@@ -2523,12 +2583,11 @@ pub fn handle_cellphone_event(event_hash: u32, hash_param: u32) -> bool {
             if ensure_registered_ui_thread() {
                 TILE_FOCUSED.store(false, Ordering::Release);
                 crate::fappages::set_custom_home_banner(None);
-                let strangers = !is_lucia_mode()
-                    && if is_direct_click {
-                        hash_param == STRANGERS_APP_ID
-                    } else {
-                        STRANGERS_TILE_FOCUSED.load(Ordering::Acquire)
-                    };
+                let strangers = if is_direct_click {
+                    hash_param == STRANGERS_APP_ID
+                } else {
+                    STRANGERS_TILE_FOCUSED.load(Ordering::Acquire)
+                };
                 let switched = STRANGERS_MODE.swap(strangers, Ordering::AcqRel) != strangers;
                 let list = active_profiles();
                 let cur = if strangers {
@@ -2717,6 +2776,18 @@ mod tests {
 
     fn joaat_ci(s: &str) -> u32 {
         joaat_cs(&s.to_ascii_lowercase())
+    }
+
+    #[test]
+    fn scrolling_visits_everyone_and_stops_at_the_ends() {
+        let mut at = 4; // newest first
+        let mut seen = vec![at];
+        while scrolled(at, 5, true) != at {
+            at = scrolled(at, 5, true);
+            seen.push(at);
+        }
+        assert_eq!(seen, [4, 3, 2, 1, 0]);
+        assert_eq!((scrolled(0, 5, false), scrolled(4, 5, false), scrolled(0, 1, false)), (1, 4, 0));
     }
 
     #[test]

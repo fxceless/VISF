@@ -795,7 +795,7 @@ pub static ORIG_CONTROL_UPDATE: AtomicUsize = AtomicUsize::new(0);
 /// `CControl::Update()` + VODKA/LARP `native_actions` finish, BEFORE Weapon Wheel, Cellphone,
 /// HUD, Camera, Movement, or `scrThread` read any control input).
 pub extern "win64" fn hook_control_update() {
-    if crate::is_scene_active() {
+    if crate::is_scene_active() || crate::fitting::owns_input() {
         unsafe { crate::rva::lock_gameplay_controls_for_frame(crate::rva::ControlLockMode::FullScene) };
     } else if crate::bootycall::crib_prompts_visible() {
         let kb = crate::keybinds::current();

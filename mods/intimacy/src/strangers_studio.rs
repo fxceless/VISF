@@ -1,5 +1,5 @@
 //! **New photo** for a saved stranger: asked for on her card in the Strangers app, taken when she is
-//! with Jason. Both stand still, she faces him, the player frames the picture and presses the button.
+//! with the player. Both stand still, she faces them, the player frames the picture and presses the button.
 //!
 //! The per-frame tick reads input, the script pump holds and releases the two peds, the camera hook
 //! only reads the framing, and a worker thread grabs and saves the picture.
@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 const IDLE: u8 = 0;
-/// Asked for: waits until she is beside Jason and the phone is away.
+/// Asked for: waits until she is beside the player and the phone is away.
 const WAITING: u8 = 1;
 const FRAMING: u8 = 2;
 /// The worker is reading the frame: the camera must not move.
@@ -22,9 +22,9 @@ const RELEASE: u8 = 4;
 const WAIT_LIMIT_MS: u64 = 20 * 60_000;
 const FRAME_LIMIT_MS: u64 = 90_000;
 const SAVE_LIMIT_MS: u64 = 6_000;
-/// She gets this long to turn to Jason before she is held in place.
-const TURN_MS: u64 = 1_200;
-const MAX_START_DIST: f32 = 6.0;
+/// She gets this long to turn to the player before she is held in place.
+pub const TURN_MS: u64 = 1_200;
+pub const MAX_START_DIST: f32 = 6.0;
 pub const FOV: f32 = 45.0;
 const DIST: (f32, f32) = (0.9, 4.0);
 const FULL_BODY_DIST: f32 = 3.2;
@@ -33,6 +33,18 @@ const FULL_BODY_DIST: f32 = 3.2;
 pub struct Framing {
     angle: f32,
     dist: f32,
+}
+
+impl Default for Framing {
+    fn default() -> Self {
+        Framing { angle: 0.45, dist: 1.2 }
+    }
+}
+
+impl Framing {
+    pub fn dist(&self) -> f32 {
+        self.dist
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -106,24 +118,24 @@ pub fn request(name: &'static str, model_key: u64, now: u64) {
     });
     PHASE.store(WAITING, Ordering::Release);
     drop(s);
-    if with_jason(name, model_key).is_some() {
+    if with_player(name, model_key).is_some() {
         toast(&format!("Put your phone away to take {name}'s photo."), 4.5);
     } else {
         toast(&format!("Message {name} to meet up. You can take her photo when she's with you."), 5.0);
     }
 }
 
-fn with_jason(name: &str, model_key: u64) -> Option<usize> {
+pub fn with_player(name: &str, model_key: u64) -> Option<usize> {
     let ped = crate::bootycall::active_companion_ped()?;
     (crate::bootycall::active_companion_name() == name && rva::ped_model_key64(ped) == Some(model_key)).then_some(ped)
 }
 
-fn same(p: (usize, u32)) -> bool {
+pub fn same(p: (usize, u32)) -> bool {
     p.0 != 0 && is_ped_live(p.0) && entity_handle(p.0) == Some(p.1)
 }
 
 /// The world allows a photo right now.
-fn calm(scene_active: bool) -> bool {
+pub fn calm(scene_active: bool) -> bool {
     !scene_active
         && crate::is_enabled()
         && crate::strangers::enabled()
@@ -145,7 +157,7 @@ fn end(id: u64, text: Option<&str>) {
     }
 }
 
-fn turned(mut f: Framing, turn: f32, zoom: f32, dt: f32) -> Framing {
+pub fn turned(mut f: Framing, turn: f32, zoom: f32, dt: f32) -> Framing {
     use std::f32::consts::{PI, TAU};
     f.angle = (f.angle + turn.clamp(-1.0, 1.0) * 1.5 * dt + PI).rem_euclid(TAU) - PI;
     f.dist = (f.dist - zoom.clamp(-1.0, 1.0) * 1.6 * dt).clamp(DIST.0, DIST.1);
@@ -166,7 +178,7 @@ pub fn tick(now: u64, scene_active: bool, input: Input) {
             let Some(x) = *s else { return };
             drop(s);
             // Matched here: the script pump holds the natives lock and must not wait for the companion's.
-            let ped = with_jason(x.name, x.model_key).and_then(|p| Some((p, entity_handle(p)?))).unwrap_or((0, 0));
+            let ped = with_player(x.name, x.model_key).and_then(|p| Some((p, entity_handle(p)?))).unwrap_or((0, 0));
             if let Ok(mut g) = SESSION.lock()
                 && phase() == WAITING
                 && let Some(g) = g.as_mut().filter(|g| g.id == x.id)
@@ -218,8 +230,8 @@ pub fn tick(now: u64, scene_active: bool, input: Input) {
 }
 
 fn save(s: Session) {
-    // Let the frame with the final framing reach the screen first.
-    std::thread::sleep(std::time::Duration::from_millis(60));
+    // The camera stands still from here on: give the picture time to settle and sharpen.
+    std::thread::sleep(std::time::Duration::from_millis(450));
     let picture = strangers_frame::foreground().and_then(crate::strangers_photo::grab);
     if phase() != SAVING || !SESSION.lock().is_ok_and(|x| x.is_some_and(|x| x.id == s.id)) {
         return;
@@ -233,7 +245,7 @@ fn save(s: Session) {
     end(s.id, Some(&text));
 }
 
-fn heads(ped: usize, player: usize) -> Option<(Vec3, Vec3)> {
+pub fn heads(ped: usize, player: usize) -> Option<(Vec3, Vec3)> {
     let tag = crate::math::joaat32("SKEL_Head");
     Some((entity_bone_world_pos(ped, tag)?, entity_bone_world_pos(player, tag)?))
 }
@@ -319,14 +331,14 @@ pub fn pump_script_thread_locked(now: u64) {
 
 fn begin(now: u64) {
     let Some(s) = SESSION.lock().ok().and_then(|s| *s) else { return };
-    if !calm(crate::SCENE_ACTIVE.load(Ordering::Acquire)) {
+    if crate::fitting::owns_input() || !calm(crate::SCENE_ACTIVE.load(Ordering::Acquire)) {
         return;
     }
     let ped = s.ped.0;
     if !same(s.ped) || crate::bootycall::active_companion_ped() != Some(ped) {
         return;
     }
-    let Some(player) = local_player_ped().filter(|&p| is_ped_live(p) && rva::is_jason_ped(p)) else { return };
+    let Some(player) = local_player_ped().filter(|&p| is_ped_live(p) && rva::is_protagonist_ped(p)) else { return };
     if rva::is_ped_dead_or_dying(ped)
         || rva::is_ped_dead_or_dying(player)
         || rva::ped_current_vehicle(ped).is_some()
@@ -341,7 +353,7 @@ fn begin(now: u64) {
     if head.dist(viewer) > MAX_START_DIST {
         return;
     }
-    let framing = clear_framing(head, viewer).unwrap_or(Framing { angle: 0.45, dist: 1.2 });
+    let framing = clear_framing(head, viewer).unwrap_or_default();
     {
         let Ok(mut g) = SESSION.lock() else { return };
         let Some(g) = g.as_mut().filter(|g| g.id == s.id) else { return };

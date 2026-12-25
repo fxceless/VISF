@@ -30,7 +30,7 @@ struct Shot {
 static NEXT: AtomicU64 = AtomicU64::new(1);
 static SHOT: Mutex<Option<Shot>> = Mutex::new(None);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
-const HOLD_LIMIT_MS: u64 = 2_500;
+const HOLD_LIMIT_MS: u64 = 3_200;
 static HELD: Mutex<Option<(usize, u32, u64)>> = Mutex::new(None);
 static HOLDING: AtomicBool = AtomicBool::new(false);
 
@@ -112,7 +112,56 @@ fn finish(id: u64) -> bool {
 
 /// The middle of the game window as a phone picture.
 pub fn grab(window: GameWindow) -> Option<Vec<u8>> {
-    strangers_frame::capture(window).map(|rgb| tile(&encode_bc1(&rgb)))
+    strangers_frame::capture(window).map(|mut rgb| {
+        develop(&mut rgb);
+        tile(&encode_bc1(&rgb))
+    })
+}
+
+/// Brightness the middle of the picture (where she stands) should have, and the most a dark one is lifted.
+const TARGET_LUMA: f32 = 92.0;
+const MAX_GAIN: f32 = 5.0;
+
+fn luma(p: [u8; 3]) -> f32 {
+    0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32
+}
+
+/// The flash and the finish: a dark picture is lit up, strongest on her and weaker towards the edges
+/// like a real one, then everything gets a little sharper. A bright picture keeps its light.
+fn develop(rgb: &mut [[u8; 3]]) {
+    let (mut sum, mut n) = (0.0f32, 0.0f32);
+    for y in H / 8..H * 7 / 8 {
+        for x in W / 4..W * 3 / 4 {
+            sum += luma(rgb[y * W + x]);
+            n += 1.0;
+        }
+    }
+    let gain = (TARGET_LUMA / (sum / n).max(1.0)).clamp(1.0, MAX_GAIN);
+    if gain > 1.05 {
+        for y in 0..H {
+            for x in 0..W {
+                let dx = (x as f32 / W as f32 - 0.5) * 2.0;
+                let dy = (y as f32 / H as f32 - 0.5) * 2.0;
+                let g = 1.0 + (gain - 1.0) * (1.0 - 0.45 * (dx * dx + dy * dy).min(1.0));
+                let p = &mut rgb[y * W + x];
+                // One factor for all three colours keeps the skin tone; it eases off near white.
+                let top = p.iter().copied().max().unwrap_or(0) as f32 / 255.0;
+                let k = if top > 0.0 { g / (1.0 + (g - 1.0) * top) } else { 1.0 };
+                *p = p.map(|v| (v as f32 * k + 0.5).min(255.0) as u8);
+            }
+        }
+    }
+    // Less sharpening the more it was lifted: that would only bring out the noise.
+    let amount = 0.55 / gain.sqrt();
+    let src = rgb.to_vec();
+    for y in 1..H - 1 {
+        for x in 1..W - 1 {
+            let i = y * W + x;
+            let around = (luma(src[i - 1]) + luma(src[i + 1]) + luma(src[i - W]) + luma(src[i + W])) / 4.0;
+            let d = ((luma(src[i]) - around) * amount).clamp(-18.0, 18.0);
+            rgb[i] = src[i].map(|v| (v as f32 + d + 0.5).clamp(0.0, 255.0) as u8);
+        }
+    }
 }
 
 fn take(shot: Shot) {
@@ -134,7 +183,7 @@ fn take(shot: Shot) {
 
 fn heads(ped: usize) -> Option<(Vec3, Vec3)> {
     let tag = crate::math::joaat32("SKEL_Head");
-    let viewer = local_player_ped().filter(|&p| is_ped_live(p) && rva::is_jason_ped(p))?;
+    let viewer = local_player_ped().filter(|&p| is_ped_live(p) && rva::is_protagonist_ped(p))?;
     Some((entity_bone_world_pos(ped, tag)?, entity_bone_world_pos(viewer, tag)?))
 }
 
@@ -153,7 +202,7 @@ pub fn camera(scene_active: bool) -> Option<(Vec3, Vec3, f32)> {
         || rva::is_game_paused()
         || rva::is_on_mission()
         || rva::is_cellphone_active()
-        || now.saturating_sub(shot.start) > 1600
+        || now.saturating_sub(shot.start) > 2400
         || !is_ped_live(shot.ped)
         || entity_handle(shot.ped) != Some(shot.handle)
         || rva::is_ped_dead_or_dying(shot.ped)
@@ -178,7 +227,7 @@ pub fn camera(scene_active: bool) -> Option<(Vec3, Vec3, f32)> {
     };
     let initial = *shot.first_frame.get_or_insert(now);
     shot.frames += 1;
-    let trigger = !shot.requested && shot.frames >= 6 && now.saturating_sub(initial) >= 240;
+    let trigger = !shot.requested && shot.frames >= 20 && now.saturating_sub(initial) >= 600;
     shot.requested |= trigger;
     {
         let mut guard = SHOT.try_lock().ok()?;
@@ -342,6 +391,22 @@ mod tests {
                 assert!(!std::mem::replace(&mut seen[o / 8], true));
             }
         }
+    }
+
+    #[test]
+    fn flash_lights_a_dark_picture_and_leaves_a_bright_one() {
+        let mean = |v: &[[u8; 3]]| v.iter().map(|&p| luma(p)).sum::<f32>() / v.len() as f32;
+        let mut dark = vec![[14, 10, 8]; W * H];
+        develop(&mut dark);
+        let mid = dark[H / 2 * W + W / 2];
+        assert!(luma(mid) > 40.0 && mid[0] > mid[1] && mid[1] > mid[2], "{mid:?}");
+        assert!(luma(dark[0]) < luma(mid));
+        let mut day = vec![[150, 130, 110]; W * H];
+        develop(&mut day);
+        assert!((mean(&day) - luma([150, 130, 110])).abs() < 1.0);
+        let mut black = vec![[0, 0, 0]; W * H];
+        develop(&mut black);
+        assert_eq!(mean(&black), 0.0);
     }
 
     #[test]

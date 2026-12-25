@@ -855,7 +855,7 @@ fn pov_look(pos: Vec3, tgt: Vec3, fov: f32, ayaw: f32) -> (Vec3, f32) {
 pub extern "C" fn hook_propagate_frame(frame: usize) {
     if is_valid_ptr(frame) {
         if let Some((pos, at, fov)) =
-            crate::strangers_studio::camera().or_else(|| crate::strangers_photo::camera(ACTIVE.load(Ordering::Acquire)))
+            crate::fitting::camera().or_else(crate::strangers_studio::camera).or_else(|| crate::strangers_photo::camera(ACTIVE.load(Ordering::Acquire)))
         {
             unsafe { write_cam_frame(frame, pos, at, fov, 0.06) };
         }

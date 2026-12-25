@@ -718,7 +718,7 @@ fn is_escort_chat_active() -> bool {
         ((idx - STORY_MALE_CHAT_OFFSET) as usize) < STORY_MALE_COUNT && should_expose_lucia_contacts()
     } else if idx >= STRANGERS_CHAT_OFFSET {
         crate::strangers::enabled() && crate::pester::should_expose_pester()
-            && !crate::pester::is_lucia_mode() && active_partner_info(idx).is_some()
+            && active_partner_info(idx).is_some()
     } else if idx >= PESTER_CHAT_OFFSET {
         ((idx - PESTER_CHAT_OFFSET) as usize) < crate::pester::standard_profiles().len()
             && crate::pester::should_expose_pester()
@@ -3615,7 +3615,7 @@ pub fn tick() {
             // Resolve once. A disappearing card must never fall through to Mandy's invite.
             let partner = active_partner_info(escort_idx);
             if (STRANGERS_CHAT_OFFSET..STORY_MALE_CHAT_OFFSET).contains(&escort_idx)
-                && (!crate::strangers::enabled() || crate::pester::is_lucia_mode() || partner.is_none())
+                && (!crate::strangers::enabled() || partner.is_none())
             {
                 CHAT_STATE.store(ChatState::ReadyToInvite as u8, Ordering::Release);
                 return;
