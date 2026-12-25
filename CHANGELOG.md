@@ -1,5 +1,91 @@
 # VISF Changelog
 
+## v0.1.33-wip (2026-12-24)
+
+### Lucia’s phone
+
+Lucia can put her phone away and reopen it normally. Previously, closing the phone could leave her stuck holding an invisible phone, even if she hadn’t opened Siren. The reporter confirmed both cases in [issue #149](https://github.com/fxceless/bbc-mods/issues/149#issuecomment-8050289557).
+
+Closing the phone cancels pending screen changes and keeps invitations you’ve already sent.
+
+Close the game before updating. Download **`VISF-v0.1.33-wip.zip`** for standalone installation. For LARP, extract it into the launcher folder. For VODKA, place both DLLs from `bin` beside `vodka.exe` and copy the `mods` folder there. BBC Mod Manager users can update the universal package through the manager.
+
+## v0.1.32-wip (2026-12-24)
+
+### Siren for Lucia
+
+In free roam as Lucia, open your phone with **Up** or **D-pad Up** and choose **Siren** (the pink bee). Only Lucia gets this app.
+
+- **Dancers** lets you book one of 10 female dancers. Each profile shows the fee ($180–$350). Lucia pays when you choose **Send Home**.
+- **Dates** lets you invite one of 50 women for free. Choose a profile directly, without swiping.
+
+Confirm the invitation with **Send** in **WhatUp!**. Your guest can come to your safehouse, or you can follow the pickup marker. Once she’s nearby, use **Spend Time** or **Quick Start** (**F8** or **LB + D-pad Up**). With two compatible guests, choose **Pair** or **Trio**.
+
+Siren works with the existing animation packs. Jason’s phone and Lucia’s Fappages and Pester contacts stay the same.
+
+Close the game before updating. Download **`VISF-v0.1.32-wip.zip`** for standalone installation. For LARP, extract it into the launcher folder. For VODKA, place both DLLs from `bin` beside `vodka.exe` and copy the `mods` folder there. BBC Mod Manager users can update the universal package through the manager.
+
+## v0.1.31-wip (2026-12-23)
+
+### 16 new Foot Play positions
+
+The full collection now has **196 positions across 25 packs**. All 180 previous positions are included alongside **16 new positions** in three Foot Play packs.
+
+- **Balance** adds 14 positions for Jason and one woman, from **Raised Leg** through **Shoulder Rest**. Use Quick Start on level ground or use a bed.
+- **Table** adds **Table Edge** for the same pair. Use a supported table or kitchen counter.
+- **Together** adds **Kneeling Kiss** for Lucia and one invited female guest.
+
+During a compatible scene, use **Next Pack** (**LB + X**) to reach the pack. Hold **LB** and press **D-pad Right** or **D-pad Left** to move between positions. The new packs are included in the main download.
+
+Close the game before updating. Download **`VISF-v0.1.31-wip.zip`** for standalone installation. For LARP, extract it into the launcher folder. For VODKA, place both DLLs from `bin` beside `vodka.exe` and copy the `mods` folder there. BBC Mod Manager users can update the universal package through the manager.
+
+## v0.1.30-wip (2026-12-23)
+
+### 18 new trio positions
+
+- Jason has **18 new positions** with two female guests. Select **Trio** to cycle through all **23 positions** in one list, starting with **Reverse Seat**.
+- Use **Next Stage** or **Previous Stage** to move through the list in either direction. On a controller, hold **LB** and press **D-pad Right** or **D-pad Left**. The list wraps at both ends.
+- The full collection now includes **180 positions across 22 packs**.
+
+Close the game before updating. Download **`VISF-v0.1.30-wip.zip`** for standalone installation. For LARP, extract it into the launcher folder. For VODKA, place both DLLs from `bin` beside `vodka.exe` and copy the `mods` folder there. BBC Mod Manager users can update the universal package through the manager.
+
+## v0.1.29-wip (2026-12-23)
+
+### Optional NPC approaches
+
+- **Lucia** can receive offers from men on foot in clubs or on the street. Negotiate a rate or wave them off. No car or dancing is required.
+- **Jason** can be approached by women in clubs. Both opening lines get a 15 percentage point bonus when she starts the conversation. Follow-up replies use the usual interest system.
+- **Ambient NPC Propositions** starts off. Enable it under **Pause → Mod Settings → Intimacy** in free roam. The feature skips mission and script-owned NPCs and stays inactive if the game layout or mission state cannot be verified.
+- Pedestrians use short movement commands. Declining an offer, cancelling, or turning off the setting lets those commands expire without assigning the pedestrian a taxi role or changing their group.
+
+Thanks to [mxft](https://github.com/mxft) for [#124](https://github.com/fxceless/bbc-mods/pull/124).
+
+Download **`VISF-v0.1.29-wip.zip`** for standalone installation. Close the game before updating. For LARP, extract the ZIP into the launcher folder. For VODKA, place both DLLs from `bin` beside `vodka.exe` and copy the `mods` folder into the same directory. BBC Mod Manager users can update the universal package through the manager.
+
+## v0.1.28-wip (2026-12-23)
+
+### Lucia trio alignment
+
+- With two male guests, Lucia now adjusts her reach to each guest in **Kneeling Together**, **Kneeling Turn**, and **Low Squat**. The adjustment follows the guest when the two switch sides.
+- With two female guests, **Entwined**, **Three Together**, and **Close Embrace** have revised hand placement, head spacing, and floor contact.
+
+Close the game before updating. Install both DLLs and the updated animation packs together. For LARP, extract the ZIP into the launcher folder. For VODKA, place both DLLs from `bin` beside `vodka.exe` and copy the `mods` folder into the same directory. BBC Mod Manager users can update the universal package through the manager.
+
+Download **`VISF-v0.1.28-wip.zip`** for standalone installation.
+
+## v0.1.27-wip (2026-12-23)
+
+### Strangers, physics controls and wall alignment
+
+- **Strangers** can now find the phone archive from the launch command, `LARP_GAME_DIR`, or the launcher's `game-dir.txt` and `launcher-config.json`. This fixes the case where the switch turned itself off because VISF couldn't find the game folder.
+- **Physics strength** now has two sliders under **Pause → Mod Settings → Intimacy**. Adjust breast and butt movement independently from 0% to 200% in 5% steps. Your existing on and off settings carry over as 100% and 0%.
+- **Wall positions** now use automatic alignment for Wall Seduction. Wall Pinned & Lifted and Wall Pressed From Behind limit added movement to 45% and respect lower settings.
+- **Roadside clients** take a little longer to notice Lucia. You can keep her fully clothed. Changing outfits affects the wait and the odds without restarting the timer.
+
+Thanks to [mxft](https://github.com/mxft) for [#120](https://github.com/fxceless/bbc-mods/pull/120), [#122](https://github.com/fxceless/bbc-mods/pull/122), [#123](https://github.com/fxceless/bbc-mods/pull/123), [#125](https://github.com/fxceless/bbc-mods/pull/125) and [#126](https://github.com/fxceless/bbc-mods/pull/126).
+
+Download **`VISF-v0.1.27-wip.zip`** for standalone installation. Close the game first. For LARP, extract it into the launcher folder. For VODKA, place both DLLs from `bin` beside `vodka.exe` and copy the `mods` folder into the same directory. BBC Mod Manager users should update the universal package instead.
+
 ## v0.1.26-wip (2026-12-22)
 
 ### Multiple guests and new animations

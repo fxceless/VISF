@@ -27,6 +27,9 @@ use crate::rva::{
     RVA_SMH_PACK_BBOX, base, bone_index_from_tag, entity_skeleton, is_ped_live, is_valid_ptr, rd,
 };
 
+#[path = "guest_fit.rs"]
+mod guest_fit;
+
 pub static ORIG_SKEL_UPDATE: AtomicUsize = AtomicUsize::new(0);
 pub static ORIG_POSE_UPDATE: AtomicUsize = AtomicUsize::new(0);
 pub static ORIG_SMH_UPDATE_BBOX: AtomicUsize = AtomicUsize::new(0);
@@ -36,8 +39,11 @@ pub static ORIG_SECMO_INIT_NODE_FLAGS: AtomicUsize = AtomicUsize::new(0);
 pub static ORIG_EXPR_PROCESS_ALL: AtomicUsize = AtomicUsize::new(0);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static ERECT_ENABLED: AtomicBool = AtomicBool::new(true);
-static BREAST_PHYSICS_ENABLED: AtomicBool = AtomicBool::new(true);
-static BUTT_PHYSICS_ENABLED: AtomicBool = AtomicBool::new(true);
+pub const JIGGLE_STRENGTH_MIN: i32 = 0;
+pub const JIGGLE_STRENGTH_MAX: i32 = 200;
+pub const JIGGLE_STRENGTH_DEFAULT: i32 = 100;
+static BREAST_JIGGLE_STRENGTH: AtomicU32 = AtomicU32::new(JIGGLE_STRENGTH_DEFAULT as u32);
+static BUTT_JIGGLE_STRENGTH: AtomicU32 = AtomicU32::new(JIGGLE_STRENGTH_DEFAULT as u32);
 static AUTO_SIZE_ALIGN_ENABLED: AtomicBool = AtomicBool::new(true);
 /// Lock-free bone index probes captured in `set_stage` / `refresh_attached_bones` so
 /// `capture_external_body_scales` reads BOTH `RIG0` (`LOD0_Body_Shapes_*`, radial `s.y/s.z`!) AND
@@ -762,6 +768,7 @@ struct ActorPoseSlot {
     prev_resolved: Vec<ResolvedBone>,
     prev_root_offset: Vec3,
     prev_root_yaw: f32,
+    prev_butt_strength: f32,
     penis_bones: Vec<ResolvedPenisBone>,
     breast_rig: [Option<BreastSideRig>; 2],
     butt_rig: ButtRig,
@@ -776,6 +783,7 @@ struct ActorPoseSlot {
 }
 
 struct DriverState {
+    guest_fit: guest_fit::Fit,
     base_anchor: Vec3,
     base_anchor_yaw: f32,
     scene_offset: Vec3,
@@ -851,6 +859,7 @@ impl DriverState {
 }
 
 static DRIVER: Mutex<DriverState> = Mutex::new(DriverState {
+    guest_fit: guest_fit::Fit::EMPTY,
     base_anchor: Vec3::ZERO,
     base_anchor_yaw: 0.0,
     scene_offset: Vec3::ZERO,
@@ -1148,12 +1157,24 @@ fn resolve_butt_rig(skel: usize) -> ButtRig {
     }
 }
 
+fn clamp_jiggle_strength(percent: i32) -> u32 {
+    percent.clamp(JIGGLE_STRENGTH_MIN, JIGGLE_STRENGTH_MAX) as u32
+}
+
+pub fn set_butt_jiggle_strength(percent: i32) {
+    BUTT_JIGGLE_STRENGTH.store(clamp_jiggle_strength(percent), Ordering::Relaxed);
+}
+
+pub fn butt_jiggle_strength() -> i32 {
+    BUTT_JIGGLE_STRENGTH.load(Ordering::Relaxed) as i32
+}
+
 pub fn set_butt_physics_enabled(on: bool) {
-    BUTT_PHYSICS_ENABLED.store(on, Ordering::Relaxed);
+    set_butt_jiggle_strength(if on { JIGGLE_STRENGTH_DEFAULT } else { 0 });
 }
 
 pub fn butt_physics_enabled() -> bool {
-    BUTT_PHYSICS_ENABLED.load(Ordering::Relaxed)
+    butt_jiggle_strength() > 0
 }
 
 fn resolve_bone_def_by_name(skel: usize, name: &str) -> Option<BreastBoneDef> {
@@ -1481,12 +1502,20 @@ pub fn erect_enabled() -> bool {
     ERECT_ENABLED.load(Ordering::Relaxed)
 }
 
+pub fn set_breast_jiggle_strength(percent: i32) {
+    BREAST_JIGGLE_STRENGTH.store(clamp_jiggle_strength(percent), Ordering::Relaxed);
+}
+
+pub fn breast_jiggle_strength() -> i32 {
+    BREAST_JIGGLE_STRENGTH.load(Ordering::Relaxed) as i32
+}
+
 pub fn set_breast_physics_enabled(on: bool) {
-    BREAST_PHYSICS_ENABLED.store(on, Ordering::Relaxed);
+    set_breast_jiggle_strength(if on { JIGGLE_STRENGTH_DEFAULT } else { 0 });
 }
 
 pub fn breast_physics_enabled() -> bool {
-    BREAST_PHYSICS_ENABLED.load(Ordering::Relaxed)
+    breast_jiggle_strength() > 0
 }
 
 pub fn set_auto_size_align_enabled(on: bool) {
@@ -1854,6 +1883,7 @@ fn resolve_spine_chain(skel: usize) -> [i32; 5] {
 /// Starts or switches the active stage on the Runtime Skeleton Pose Driver.
 #[allow(clippy::too_many_arguments)]
 pub fn set_stage(
+    stage_id: &str,
     anchor: Vec3,
     anchor_yaw: f32,
     peds: &[usize],
@@ -1897,7 +1927,9 @@ pub fn set_stage(
 
     let Ok(mut st) = DRIVER.lock() else { return false };
     let prev_t = st.time_secs;
+    let next_fit = guest_fit::Fit::begin(&st, stage_id, baked_alignment, peds, actor_clips, crossfade);
     let prev_blend = smoothstep(st.blend);
+    let butt_strength = butt_jiggle_strength() as f32 * 0.01;
     let cur_oral = st.prev_oral_mouth_open + (st.oral_mouth_open - st.prev_oral_mouth_open) * prev_blend;
     let cur_lift_z = st.prev_stage_lift_z + (st.stage_lift_z - st.prev_stage_lift_z) * prev_blend;
     let cur_stage_off = st.prev_stage_offset.lerp(st.stage_offset, prev_blend);
@@ -2029,6 +2061,10 @@ pub fn set_stage(
     }
     for (i, resolved) in bindings.into_iter().enumerate() {
         let clip = actor_clips[i].clone();
+        let prev_butt_strength = match st.actors[i].as_ref() {
+            Some(old) if crossfade => stage_butt_strength(&old.clip, old.prev_butt_strength, prev_blend, butt_strength),
+            _ => butt_strength_limit(&clip, butt_strength),
+        };
         let (prev_clip, prev_res, prev_off, prev_yaw, nudge_xyz, nudge_yaw) =
             if let Some(old) = st.actors[i].take() {
                 let cur_off = old.prev_root_offset.lerp(old.clip.root_offset, prev_blend);
@@ -2077,6 +2113,7 @@ pub fn set_stage(
             prev_resolved: prev_res,
             prev_root_offset: prev_off,
             prev_root_yaw: prev_yaw,
+            prev_butt_strength,
             penis_bones,
             breast_rig,
             butt_rig,
@@ -2126,6 +2163,7 @@ pub fn set_stage(
         for slot in &EXPR_DOF_MATCHES { slot.store(0, Ordering::Relaxed); }
     }
 
+    st.guest_fit = next_fit;
     ACTIVE.store(true, Ordering::Release);
     true
 }
@@ -2146,6 +2184,8 @@ pub fn advance_clock(dt_secs: f32, speed: f32) {
                 BLEND_ACTIVE.store(false, Ordering::Release);
             }
         }
+        let (time, blend) = (st.time_secs, st.blend);
+        st.guest_fit.update(time, blend);
         let open = st.prev_oral_mouth_open + (st.oral_mouth_open - st.prev_oral_mouth_open) * smoothstep(st.blend);
         ORAL_MOUTH_OPEN_BITS.store(open.to_bits(), Ordering::Release);
         crate::face::set_anim_time(st.time_secs);
@@ -2400,6 +2440,7 @@ pub fn clear() {
         st.oral_role = OralRole::None;
         st.contact_mode = ContactMode::Vaginal;
         st.baked_alignment = false;
+        st.guest_fit = guest_fit::Fit::EMPTY;
         st.depth_limit_m = 0.145;
         st.breast_phys.reset();
         st.butt_phys.reset();
@@ -2958,6 +2999,7 @@ unsafe fn rebuild_skeleton_with_physics(skel: usize, idx: usize) {
     let total = unsafe { rd::<i32>(skel + 0x1D4) }.unwrap_or(0);
     let split = part0.clamp(0, total);
     let u0 = unsafe { rebuild_object_matrices_range(skel, 0, split) };
+    let mut measure_guest = false;
     if let Ok(mut st) = DRIVER.lock() {
         if !st.actors[idx].as_ref().is_some_and(|a| a.skel == skel) {
             drop(st);
@@ -2969,6 +3011,7 @@ unsafe fn rebuild_skeleton_with_physics(skel: usize, idx: usize) {
         } else {
             unsafe { apply_live_surface_clearance(skel, idx, &mut st) };
         }
+        measure_guest = st.guest_fit.pending(idx);
         unsafe { publish_actor_torso_capsule(skel, idx, &st) };
         // Baked `.panim` clips (v2) already contain periodic C-infinity zero-spaghetti keyframe
         // fixes for arms and legs, so skip Round 4's per-frame arm/leg flinging to match verified
@@ -2986,9 +3029,7 @@ unsafe fn rebuild_skeleton_with_physics(skel: usize, idx: usize) {
             } else {
                 ORAL_VAGINA_TARGET_VALID.store(false, Ordering::Release);
             }
-            if BREAST_PHYSICS_ENABLED.load(Ordering::Relaxed)
-                || BUTT_PHYSICS_ENABLED.load(Ordering::Relaxed)
-            {
+            if breast_physics_enabled() || butt_physics_enabled() {
                 unsafe { apply_breast_physics(skel, &mut st) };
                 unsafe { apply_butt_physics(skel, &mut st) };
             }
@@ -2999,6 +3040,11 @@ unsafe fn rebuild_skeleton_with_physics(skel: usize, idx: usize) {
         }
     }
     let u1 = unsafe { rebuild_object_matrices_range(skel, split, total) };
+    if measure_guest {
+        if let Ok(mut st) = DRIVER.try_lock() {
+            unsafe { guest_fit::observe(&mut st, skel, idx) };
+        }
+    }
     let unremapped_total = u0 + u1;
     if unremapped_total > 0 {
         UNREMAPPED_PARENTS[idx].store(unremapped_total, Ordering::Relaxed);
@@ -3164,6 +3210,9 @@ unsafe fn apply_pose_to_skeleton(skel: usize, st: &DriverState, actor_idx: usize
             }
         };
 
+        if actor_idx == 1 {
+            q_final = st.guest_fit.adjusted(&actor.arm_rig, rb.bone_idx, q_final);
+        }
         if rb.bone_hash == h_spine2 {
             q_final = q_final.mul(Quat::from_axis_angle(axis_z, breath_rad * 0.55)).normalize();
         } else if rb.bone_hash == h_spine3 {
@@ -3848,7 +3897,8 @@ fn actor_morph_offset_world(actor_idx: usize) -> Vec3 {
 /// orientation/position, integrates inertial thrust acceleration + posture gravity delta once per frame,
 /// and updates both local `pose_buf` and `obj_base` for the 4 `SEC_*_Breast` bones.
 unsafe fn apply_breast_physics(skel: usize, st: &mut DriverState) {
-    if !BREAST_PHYSICS_ENABLED.load(Ordering::Relaxed) {
+    let strength = breast_jiggle_strength() as f32 * 0.01;
+    if strength <= 0.0 {
         return;
     }
     let breast_rig = match st.actors[1].as_ref() {
@@ -3954,8 +4004,8 @@ unsafe fn apply_breast_physics(skel: usize, st: &mut DriverState) {
             spring.step(drive_local, dt, wf, zf, wm, zm);
         }
 
-        let df = spring.full_x;
-        let dm = spring.mid_x;
+        let df = spring.full_x.scale(strength);
+        let dm = spring.mid_x.scale(strength);
 
         // Verified right-handed `SEC_*_Breast` axes: +X = UP, +Y = OUTWARD (nipple), +Z = LATERAL.
         // Bounce UP (+dx) rotates around -Z; lateral sway (+dz) rotates around +X.
@@ -4012,8 +4062,8 @@ unsafe fn apply_breast_physics(skel: usize, st: &mut DriverState) {
             df,
             16.0,
             14.0,
-            0.34, // ~19.5 deg max pitch
-            0.28, // ~16.0 deg max sway
+            0.34 * strength, // ~19.5 deg max pitch at 100%
+            0.28 * strength, // ~16.0 deg max sway at 100%
             0.45,
             q_bm,
             t_bm,
@@ -4025,8 +4075,8 @@ unsafe fn apply_breast_physics(skel: usize, st: &mut DriverState) {
             dm,
             14.0,
             12.0,
-            0.24, // ~13.8 deg max secondary ripple
-            0.20,
+            0.24 * strength, // ~13.8 deg max secondary ripple at 100%
+            0.20 * strength,
             0.35,
             fq,
             ft,
@@ -4035,17 +4085,29 @@ unsafe fn apply_breast_physics(skel: usize, st: &mut DriverState) {
     }
 }
 
+fn butt_strength_limit(clip: &ActorClip, requested: f32) -> f32 {
+    clip.butt_jiggle_limit_pct.map_or(requested, |pct| requested.min(pct * 0.01))
+}
+
+fn stage_butt_strength(clip: &ActorClip, previous: f32, blend: f32, requested: f32) -> f32 {
+    let target = butt_strength_limit(clip, requested);
+    let from = previous.min(requested);
+    from + (target - from) * blend
+}
+
 /// Real-time 3D spring-damper booty jiggle physics for actor 1 (`MH_L_Butt`, `MH_R_Butt`, plus
 /// sympathetic `BM_pelvisRear`). Driven by live posed `obj[BM_L/R_Butt]` pelvic thrust acceleration
 /// and posture gravity delta (`+X` = DOWN, `+Y` = FORWARD so `-Y` = backward cheek, `+Z` = RIGHT).
 unsafe fn apply_butt_physics(skel: usize, st: &mut DriverState) {
-    if !BUTT_PHYSICS_ENABLED.load(Ordering::Relaxed) {
+    let strength = butt_jiggle_strength() as f32 * 0.01;
+    if strength <= 0.0 {
         return;
     }
-    let butt_rig = match st.actors[1].as_ref() {
-        Some(a) if a.skel == skel => a.butt_rig,
-        _ => return,
+    let Some(actor) = st.actors[1].as_ref().filter(|a| a.skel == skel) else {
+        return;
     };
+    let butt_rig = actor.butt_rig;
+    let strength = stage_butt_strength(&actor.clip, actor.prev_butt_strength, smoothstep(st.blend), strength);
     let (Some(pose_buf), Some(total_bones), Some(active_slots)) = (
         unsafe { rd::<usize>(skel) },
         unsafe { rd::<i32>(skel + 0x1D4) },
@@ -4081,7 +4143,7 @@ unsafe fn apply_butt_physics(skel: usize, st: &mut DriverState) {
     let impact_squash = if since_impact_ms < 220 {
         let t = (since_impact_ms as f32) * 0.001;
         let s = f32::from_bits(LAST_THRUST_IMPACT_STRENGTH_BITS.load(Ordering::Relaxed));
-        (-t * 14.0).exp() * (t * 28.0).sin() * 0.045 * s
+        (-t * 14.0).exp() * (t * 28.0).sin() * 0.045 * s * strength
     } else {
         0.0
     };
@@ -4166,14 +4228,14 @@ unsafe fn apply_butt_physics(skel: usize, st: &mut DriverState) {
             spring.step(drive_local, dt, w, z);
         }
 
-        let d = spring.x;
+        let d = spring.x.scale(strength);
         avg_disp = avg_disp.add(d);
         active_sides += 1.0;
 
         // Verified right-handed `MH_L/R_Butt` axes: +X = DOWN, -Y = BACKWARD cheek, +Z = RIGHT.
         // Moving backward cheek DOWN (+dx) rotates around +Z; moving RIGHT (+dz) rotates around -X.
-        let pitch_z = (d.x * 12.0).clamp(-0.24, 0.24);
-        let yaw_x = (-d.z * 10.0).clamp(-0.20, 0.20);
+        let pitch_z = (d.x * 12.0).clamp(-0.24 * strength, 0.24 * strength);
+        let yaw_x = (-d.z * 10.0).clamp(-0.20 * strength, 0.20 * strength);
         let q_delta = Quat::from_axis_angle(axis_z, pitch_z)
             .mul(Quat::from_axis_angle(axis_x, yaw_x))
             .normalize();
@@ -4225,7 +4287,9 @@ unsafe fn apply_butt_physics(skel: usize, st: &mut DriverState) {
                 let ps = Vec3::new(ps_r[0], ps_r[1], ps_r[2]);
 
                 let d = avg_disp.scale(0.35 / active_sides);
-                let lq = rear.q_def.mul(Quat::from_axis_angle(axis_z, (d.x * 6.0).clamp(-0.10, 0.10))).normalize();
+                let lq = rear.q_def
+                    .mul(Quat::from_axis_angle(axis_z, (d.x * 6.0).clamp(-0.10 * strength, 0.10 * strength)))
+                    .normalize();
                 let (base_t, base_s) =
                     live_base_from_map(live_map.as_deref(), rear.bone_idx).unwrap_or((rear.t_def, rear.s_def));
                 let lt = base_t.add(Vec3::new(d.x * 0.45, d.y * 0.45, d.z * 0.35));
@@ -7173,6 +7237,21 @@ pub extern "C" fn hook_skel_update(skel: usize) {
 
 /// Reads the live object-space translation `obj[slot].t` for `bone_idx` from `skel`.
 unsafe fn read_bone_obj_translation(skel: usize, bone_idx: i32) -> Option<Vec3> {
+    let obj_t = unsafe { object_slot(skel, bone_idx)? } + 0x10;
+    let t = unsafe { rd::<[f32; 3]>(obj_t)? };
+    Some(Vec3::new(t[0], t[1], t[2]))
+}
+
+unsafe fn read_object_qt(skel: usize, bone_idx: i32) -> Option<(Quat, Vec3)> {
+    let p = unsafe { object_slot(skel, bone_idx)? };
+    let q = unsafe { rd::<[f32; 4]>(p)? };
+    let t = unsafe { rd::<[f32; 3]>(p + 0x10)? };
+    let norm: f32 = q.iter().map(|v| v*v).sum();
+    if !(0.9..1.1).contains(&norm) { return None; }
+    Some((Quat::new(q[0], q[1], q[2], q[3]).normalize(), Vec3::new(t[0], t[1], t[2])))
+}
+
+unsafe fn object_slot(skel: usize, bone_idx: i32) -> Option<usize> {
     if bone_idx < 0 || !is_valid_ptr(skel) {
         return None;
     }
@@ -7188,9 +7267,7 @@ unsafe fn read_bone_obj_translation(skel: usize, bone_idx: i32) -> Option<Vec3> 
     if slot < 0 || (slot as i32) >= active_slots {
         return None;
     }
-    let obj_t = pose_buf + n * 0x30 + 0x30 + (slot as usize) * 0x30 + 0x10;
-    let t = unsafe { rd::<[f32; 3]>(obj_t)? };
-    Some(Vec3::new(t[0], t[1], t[2]))
+    Some(pose_buf + n * 0x30 + 0x30 + (slot as usize) * 0x30)
 }
 
 /// Computes object-space `[min, max]` across all active core bones (`0..part0_count`) of `skel`.
@@ -7591,6 +7668,65 @@ mod tests {
     use super::*;
 
     #[test]
+    fn strength_sliders_are_independent_and_preserve_switch_defaults() {
+        let saved = (breast_jiggle_strength(), butt_jiggle_strength());
+        set_breast_jiggle_strength(-10);
+        set_butt_jiggle_strength(225);
+        assert_eq!((breast_jiggle_strength(), butt_jiggle_strength()), (0, 200));
+        set_breast_jiggle_strength(75);
+        set_butt_jiggle_strength(120);
+        assert_eq!((breast_jiggle_strength(), butt_jiggle_strength()), (75, 120));
+        set_breast_physics_enabled(true);
+        set_butt_physics_enabled(false);
+        assert_eq!((breast_jiggle_strength(), butt_jiggle_strength()), (100, 0));
+        set_breast_jiggle_strength(saved.0);
+        set_butt_jiggle_strength(saved.1);
+    }
+
+    #[test]
+    fn only_two_wall_positions_limit_butt_physics() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/public_wall");
+        let pack = crate::pack::load_pack_dir(&path).unwrap();
+        let mut limited = Vec::new();
+        for stage in &pack.stages {
+            assert_eq!(stage.clip.actors[0].butt_jiggle_limit_pct, None);
+            let actor = &stage.clip.actors[1];
+            if actor.butt_jiggle_limit_pct.is_some() {
+                limited.push(stage.id.as_str());
+                for requested in [0.0_f32, 0.25, 0.45, 1.0, 1.5, 2.0] {
+                    assert_eq!(butt_strength_limit(actor, requested), requested.min(0.45));
+                }
+            } else {
+                assert_eq!(butt_strength_limit(actor, 2.0), 2.0);
+            }
+        }
+        assert_eq!(limited, ["05_wall_pinned", "11_wall_pressed_behind"]);
+    }
+
+    #[test]
+    fn butt_limit_blends_from_the_current_strength_even_when_interrupted() {
+        let mut clip = ActorClip {
+            root_offset: Vec3::ZERO,
+            root_yaw: 0.0,
+            rig_kind: 1,
+            butt_jiggle_limit_pct: Some(45.0),
+            tracks: vec![],
+        };
+        assert_eq!(stage_butt_strength(&clip, 1.0, 0.0, 1.0), 1.0);
+        assert_eq!(stage_butt_strength(&clip, 1.0, 1.0, 1.0), 0.45);
+        let halfway = stage_butt_strength(&clip, 1.0, smoothstep(0.5), 1.0);
+        assert!((halfway - 0.725).abs() < 1e-6);
+        assert_eq!(stage_butt_strength(&clip, halfway, 0.5, 0.2), 0.2);
+        clip.butt_jiggle_limit_pct = None;
+        assert_eq!(stage_butt_strength(&clip, halfway, 0.0, 1.0), halfway);
+        assert_eq!(stage_butt_strength(&clip, halfway, 1.0, 2.0), 2.0);
+        clip.butt_jiggle_limit_pct = Some(0.0);
+        assert_eq!(butt_strength_limit(&clip, 2.0), 0.0);
+        clip.butt_jiggle_limit_pct = Some(150.0);
+        assert_eq!(butt_strength_limit(&clip, 2.0), 1.5);
+    }
+
+    #[test]
     fn breast_spring_bounces_and_settles_cleanly() {
         let mut side = BreastSpringSide::new();
         // Drive an upward/downward cyclic thrust at ~2 Hz for 1 s, verify measurable bounce within clamp.
@@ -7697,6 +7833,7 @@ mod tests {
             root_offset: Vec3::new(0.0, 0.0, off_z),
             root_yaw: 0.0,
             rig_kind: 0,
+            butt_jiggle_limit_pct: None,
             tracks: vec![BoneTrack {
                 bone_hash: joaat32("SKEL_ROOT"),
                 rot: None,
@@ -7725,6 +7862,7 @@ mod tests {
             root_offset: Vec3::ZERO,
             root_yaw: 0.0,
             rig_kind: 0,
+            butt_jiggle_limit_pct: None,
             tracks: vec![BoneTrack {
                 bone_hash: joaat32("SKEL_ROOT"),
                 rot: None,

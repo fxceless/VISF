@@ -87,6 +87,7 @@ pub struct ActorClip {
     pub root_offset: Vec3,
     pub root_yaw: f32,
     pub rig_kind: u16,
+    pub butt_jiggle_limit_pct: Option<f32>,
     pub tracks: Vec<BoneTrack>,
 }
 
@@ -375,6 +376,7 @@ pub fn parse_panim(data: &[u8]) -> Result<PanimClip, String> {
             root_offset: Vec3::new(ox, oy, oz),
             root_yaw: yaw,
             rig_kind,
+            butt_jiggle_limit_pct: None,
             tracks,
         });
     }
@@ -657,6 +659,10 @@ pub fn load_pack_dir(dir: &Path) -> Result<AnimPack, String> {
             if let Some(deg) = json_f32_field(obj, "actor2_yaw_deg") {
                 third.root_yaw += deg.to_radians();
             }
+        }
+        if let Some(actor) = clip.actors.get_mut(1) {
+            actor.butt_jiggle_limit_pct = json_f32_field(obj, "butt_jiggle_limit_pct")
+                .filter(|pct| pct.is_finite() && *pct >= 0.0);
         }
         if let Some(off0) = json_vec3_field(obj, "actor0_offset") {
             if let Some(a0) = clip.actors.get_mut(0) {
@@ -960,11 +966,14 @@ mod tests {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packs");
         if !root.is_dir() { return; }
         for (id, anchor, count, kinds) in [
+            ("foot_balance", "bed", 14, &[0, 1][..]),
+            ("foot_edge", "table", 1, &[0, 1][..]),
+            ("foot_tandem", "pair_ff", 1, &[1, 1][..]),
             ("foot_pleasure", "bed", 3, &[0, 1][..]),
             ("foot_worship", "bed", 3, &[0, 1][..]),
             ("foot_furniture", "couch", 1, &[0, 1][..]),
             ("pair_ff", "pair_ff", 2, &[1, 1][..]),
-            ("threesome_mff", "trio_mff", 5, &[0, 1, 1][..]),
+            ("threesome_mff", "trio_mff", 23, &[0, 1, 1][..]),
             ("threesome_mmf", "trio_mmf", 3, &[0, 1, 0][..]),
             ("threesome_fff", "trio_fff", 3, &[1, 1, 1][..]),
         ] {
@@ -972,6 +981,13 @@ mod tests {
             assert_eq!(pack.id, id);
             assert_eq!(pack.anchor_type, anchor);
             assert_eq!(pack.stages.len(), count);
+            if id == "threesome_mff" {
+                assert_eq!(pack.stages[0].label, "Reverse Seat");
+                assert_eq!(pack.stages[4].label, "Leaning Back");
+                assert_eq!(pack.stages[22].label, "Resting Together");
+                let ids: std::collections::HashSet<_> = pack.stages.iter().map(|s| &s.id).collect();
+                assert_eq!(ids.len(), count);
+            }
             for stage in pack.stages {
                 assert!(stage.baked_alignment && stage.clip.looping);
                 assert_eq!(stage.contact_mode, ContactMode::None);
@@ -1062,6 +1078,15 @@ mod tests {
         assert!((len - 1.0).abs() < 1e-4);
         assert!((q0.unwrap().z - tr.rot.as_ref().unwrap()[1].z).abs() < 1e-5);
         assert!((q1.unwrap().z - tr.rot.as_ref().unwrap()[2].z).abs() < 1e-5);
+    }
+
+    #[test]
+    fn wall_seduction_uses_pelvic_alignment() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packs/public_wall");
+        let wall = load_pack_dir(&dir).unwrap();
+        let stage = wall.stages.iter().find(|s| s.id == "12_wall_seduction").unwrap();
+        assert_eq!(stage.contact_mode, ContactMode::Vaginal);
+        assert_eq!(stage.oral_role, OralRole::None);
     }
 
     #[test]

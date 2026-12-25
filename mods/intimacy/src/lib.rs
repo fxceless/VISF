@@ -16,6 +16,7 @@
 //! - `Numpad 1` / `Numpad 3`: Adjust Jason's erection angle down / up (`-35..+45 deg`)
 //! - `F10` or `Backspace`: End scene cleanly, restore outfits & camera, hand mission back cleanly
 
+mod ambient;
 mod audio;
 mod bootycall;
 mod camera;
@@ -730,7 +731,8 @@ fn start_scene(
     } else {
         anchor_filter
     };
-    if !roster_matches(guests.map(|g| g.anchor), anchor_filter) {
+    if (anchor_filter == Some("pair_ff") && !live_female_pair(actor0, actor1))
+        || !roster_matches(guests.map(|g| g.anchor), anchor_filter) {
         tracing::warn!("intimacy: rejected mismatched starting roster {anchor_filter:?}");
         return false;
     };
@@ -833,6 +835,7 @@ fn start_scene(
     };
     let peds = [actor0, actor1, guests.map_or(0, |g| g.second.ped)];
     if !skeleton::set_stage(
+        &stage_id,
         anchor,
         anchor_yaw,
         &peds[..clips.len()],
@@ -1077,6 +1080,12 @@ fn jump_to_pack(
     (next != current).then_some((next, 0, position, total))
 }
 
+fn live_female_pair(guest: usize, player: usize) -> bool {
+    rva::local_player_ped() == Some(player) && rva::is_ped_live(player)
+        && rva::is_lucia_ped(player) && !rva::is_on_mission()
+        && bootycall::is_female_guest(guest)
+}
+
 fn switch_stage(delta: isize, whole_pack: bool) {
     let (
         guests,
@@ -1133,11 +1142,13 @@ fn switch_stage(delta: isize, whole_pack: bool) {
         baked_alignment,
         clips,
     ) = {
-        let Ok(guard) = packs().lock() else { return };
-        if !roster_matches(guests.map(|g| g.anchor), anchor_filter) {
+        if (anchor_filter == Some("pair_ff") && !live_female_pair(actor0, actor1))
+            || !roster_matches(guests.map(|g| g.anchor), anchor_filter)
+        {
             tracing::warn!("intimacy: rejecting stage change for mismatched cast {anchor_filter:?}");
             return;
         };
+        let Ok(guard) = packs().lock() else { return };
         let selection = if whole_pack {
             jump_to_pack(&guard, pack_idx, anchor_filter, delta)
         } else {
@@ -1177,6 +1188,7 @@ fn switch_stage(delta: isize, whole_pack: bool) {
     let peds = [actor0, actor1, guests.map_or(0, |g| g.second.ped)];
     let first_female = matches!(anchor_filter, Some("trio_fff" | "pair_ff"));
     if skeleton::set_stage(
+        &stage_id,
         anchor,
         anchor_yaw,
         &peds[..clips.len()],
@@ -1406,6 +1418,7 @@ fn tick_frame() {
     let dt = if prev == 0 { 0.016 } else { ((now.saturating_sub(prev)) as f32 / 1000.0).clamp(0.001, 0.1) };
 
     if !ENABLED.load(Ordering::Relaxed) {
+        phone::reset_siren();
         stop_scene("mod disabled");
         bootycall::request_abort();
         escort::request_abort("mod disabled");
@@ -1425,6 +1438,13 @@ fn tick_frame() {
             matches!(s.anchor_filter, Some("trio_fff" | "pair_ff")))
     };
     if active {
+        if first_female && guests.is_none()
+            && (rva::local_player_ped() != Some(actor1) || !is_ped_live(actor1)
+                || !rva::is_lucia_ped(actor1) || rva::is_on_mission())
+        {
+            stop_scene("Lucia pair lost its player");
+            return;
+        }
         if !is_ped_live(actor0) || !is_ped_live(actor1) || guests.is_some_and(|g| !g.live())
             || (bootycall::in_companion_scene() && bootycall::is_dismiss_all_pending()) {
             stop_scene("actor despawned");
@@ -1544,14 +1564,15 @@ fn tick_frame() {
 
     let fappages_book_visible = !active && !game_paused && fappages::wants_book_prompt();
     let pester_match_visible = !active && !game_paused && pester::wants_match_message_prompt();
+    let phone_held = pad.held(gamepad::BTN_A) || pad.held(gamepad::BTN_Y)
+        || keys.held(VK_RETURN as i32) || keys.held(VK_SPACE as i32)
+        || keys.held(VK_E as i32) || keys.held(VK_F as i32);
+    if foreground && !game_paused {
+        phone::arm_siren_send(phone_held || keys.held(0x01));
+    }
     if fappages_book_visible || pester_match_visible {
         let prompt_fired = prompt::poll_phone_book_triggered();
-        let any_held = pad.held(gamepad::BTN_A)
-            || pad.held(gamepad::BTN_Y)
-            || keys.held(VK_RETURN as i32)
-            || keys.held(VK_SPACE as i32)
-            || keys.held(VK_E as i32)
-            || keys.held(VK_F as i32);
+        let any_held = phone_held || (fappages::siren::open() && keys.held(0x01));
         let any_pressed = pad.pressed(gamepad::BTN_A)
             || pad.pressed(gamepad::BTN_Y)
             || keys.pressed(VK_RETURN as i32)
@@ -2430,7 +2451,8 @@ fn env_on(name: &str) -> Option<bool> {
 }
 
 fn register_switches() {
-    use bbc_mods::switches::{Choice, Switch, register, register_choice};
+    const JIGGLE_STRENGTH_STEP: i32 = 5;
+    use bbc_mods::switches::{Choice, Slider, Switch, register, register_choice, register_slider};
 
     register(Switch {
         group: "Intimacy",
@@ -2463,6 +2485,14 @@ fn register_switches() {
         help: "When Lucia twerks outdoors by a road, a passing male NPC driver can pull up, negotiate a rate, drive to a secluded spot, engage in car sex, and pay real Wallet cash.",
         get: escort::solicit_enabled,
         set: escort::set_solicit_enabled,
+    });
+    register(Switch {
+        group: "Intimacy",
+        key: "intimacy.ambient_propositions",
+        label: "Ambient NPC Propositions",
+        help: "Off by default. In free roam, men can approach Lucia in clubs or on the street. Women can approach Jason in clubs.",
+        get: ambient::enabled,
+        set: ambient::set_enabled,
     });
     register(Switch {
         group: "Intimacy",
@@ -2544,21 +2574,31 @@ fn register_switches() {
         get: skeleton::erect_enabled,
         set: skeleton::set_erect_enabled,
     });
-    register(Switch {
+    register_slider(Slider {
         group: "Intimacy",
         key: "intimacy.breast_physics",
-        label: "Breast Jiggle Physics",
-        help: "Real-time 3D spring-damper physics on female SEC_L/R_Full_Breast and SEC_L/R_Mid_Breast bones.",
-        get: skeleton::breast_physics_enabled,
-        set: skeleton::set_breast_physics_enabled,
+        label: "Breast Jiggle Strength",
+        help: "Real-time 3D spring-damper physics strength on female breast bones (0% = off, 100% = default, 200% = max).",
+        min: skeleton::JIGGLE_STRENGTH_MIN,
+        max: skeleton::JIGGLE_STRENGTH_MAX,
+        step: JIGGLE_STRENGTH_STEP,
+        suffix: "%",
+        legacy_on: Some(skeleton::JIGGLE_STRENGTH_DEFAULT),
+        get: skeleton::breast_jiggle_strength,
+        set: skeleton::set_breast_jiggle_strength,
     });
-    register(Switch {
+    register_slider(Slider {
         group: "Intimacy",
         key: "intimacy.butt_physics",
-        label: "Booty Jiggle Physics",
-        help: "Real-time 3D spring-damper physics on female MH_L_Butt, MH_R_Butt, and BM_pelvisRear bones.",
-        get: skeleton::butt_physics_enabled,
-        set: skeleton::set_butt_physics_enabled,
+        label: "Booty Jiggle Strength",
+        help: "Real-time 3D spring-damper physics strength on female butt and pelvis bones (0% = off, 100% = default, 200% = max).",
+        min: skeleton::JIGGLE_STRENGTH_MIN,
+        max: skeleton::JIGGLE_STRENGTH_MAX,
+        step: JIGGLE_STRENGTH_STEP,
+        suffix: "%",
+        legacy_on: Some(skeleton::JIGGLE_STRENGTH_DEFAULT),
+        get: skeleton::butt_jiggle_strength,
+        set: skeleton::set_butt_jiggle_strength,
     });
     register(Switch {
         group: "Intimacy",
@@ -3416,7 +3456,7 @@ mod anchor_filter_tests {
     use super::*;
 
     fn stub_actor(rig_kind: u16) -> crate::pack::ActorClip {
-        crate::pack::ActorClip { root_offset: Vec3::ZERO, root_yaw: 0.0, rig_kind, tracks: vec![] }
+        crate::pack::ActorClip { root_offset: Vec3::ZERO, root_yaw: 0.0, rig_kind, butt_jiggle_limit_pct: None, tracks: vec![] }
     }
 
     fn stub_pack(id: &str, anchor_type: &str) -> AnimPack {
@@ -3442,12 +3482,39 @@ mod anchor_filter_tests {
     }
 
     #[test]
+    fn new_foot_packs_share_navigation_with_existing_packs() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs");
+        let packs: Vec<_> = [
+            "foot_pleasure", "crib_table", "pair_ff", "threesome_mff",
+            "foot_balance", "foot_edge", "foot_tandem",
+        ].into_iter().map(|id| pack::load_pack_dir(&root.join(id)).unwrap()).collect();
+        for (old, new, filter, count, first) in [
+            (0, 4, None, 14, "Raised Leg"),
+            (0, 4, Some("bed"), 14, "Raised Leg"),
+            (1, 5, Some("table"), 1, "Table Edge"),
+            (2, 6, Some("pair_ff"), 1, "Kneeling Kiss"),
+        ] {
+            assert_eq!(jump_to_pack(&packs, old, filter, 1), Some((new, 0, 2, 2)));
+            assert_eq!(jump_to_pack(&packs, new, filter, -1), Some((old, 0, 1, 2)));
+            assert_eq!(packs[new].stages[0].label, first);
+            for stage in 0..count {
+                let next = if stage + 1 == count { (old, 0, 1, 2) } else { (new, stage + 1, 2, 2) };
+                assert_eq!(step_stage_across_packs(&packs, new, stage, filter, 1), Some(next));
+                assert_eq!(step_stage_across_packs(&packs, next.0, next.1, filter, -1),
+                    Some((new, stage, 2, 2)));
+            }
+        }
+        assert_eq!(packs[4].stages[13].label, "Shoulder Rest");
+        assert_eq!(jump_to_pack(&packs, 3, Some("trio_mff"), 1), None);
+    }
+
+    #[test]
     fn actual_guest_packs_stay_with_the_selected_cast() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs");
         let mut packs: Vec<_> = ["foot_pleasure", "pair_ff", "threesome_mff",
             "threesome_mmf", "threesome_fff", "foot_worship"].into_iter()
             .map(|id| pack::load_pack_dir(&root.join(id)).unwrap()).collect();
-        for (index, anchor, count) in [(2, "trio_mff", 5), (3, "trio_mmf", 3), (4, "trio_fff", 3)] {
+        for (index, anchor, count) in [(2, "trio_mff", 23), (3, "trio_mmf", 3), (4, "trio_fff", 3)] {
             let filter = Some(anchor);
             assert!(roster_matches(Some(anchor), filter));
             assert!(!roster_matches(Some(anchor), None));

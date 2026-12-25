@@ -2,25 +2,53 @@
 No Skyrim installation, executable FOMOD or extraction to an arbitrary path.
 """
 import argparse
+import hashlib
 import json
 import math
 import re
+import struct
 import subprocess
 import zipfile
 from pathlib import Path
 
+from compile_pack import q_norm as panim_normalize
 import hkx_to_panim as hk
+import foot_alignment
+import mff_alignment
 
 HERE = Path(__file__).resolve().parent
 SOURCES = {
     "drago": "*99153*.7z",
     "oa": "*116829*.7z",
+    "re": "*98732*.7z",
     "fox": "*163176*.7z",
     "anub": "Anub*101918*.zip",
     "billy": "Billyys_OStim_AllInOne*.zip",
 }
 # Source roles follow OStim. In VISF the first two slots remain M,F for MMF.
 PACKS = {
+    "foot_balance": ("Foot Play - Balance", "bed", "mf", [
+        ("anub", "AnubsAdultLegupFootjob_3", "Raised Leg"),
+        ("fox", "FlufyfoxOstimFeet1_3", "Ankle Hold"),
+        ("billy", "BillyyExt_B_B_FJStand_3", "Standing Step"),
+        ("billy", "BillyyExt_B_B_FJFaceSit_3", "Seated Balance"),
+        ("billy", "BillyyExt_B_B_FJMiss_3", "Reclining Hold"),
+        ("re", "_FJ-AceBentOverFootjob_S3", "Forward Lean"),
+        ("re", "_FJ-SittingFootjob_S3", "Seated Across"),
+        ("re", "_FJ-AceSittingFootjobFromBehind_S3", "Seated Behind"),
+        ("anub", "AnubsFemfoot_3", "Kneeling Reach"),
+        ("billy", "BillyyExt_B_B_Footfuck_3", "Folded Knees"),
+        ("drago", "_Sx-DragoFeetonChest_S3", "Chest Rest"),
+        ("drago", "_Sx-DragoFeetonFace_S3", "High Rest"),
+        ("re", "_Ho-MountedFemaleTickle", "Playful Touch"),
+        ("re", "_HJ-MountedHJFeet_S3", "Shoulder Rest"),
+    ]),
+    "foot_edge": ("Foot Play - Table", "table", "mf", [
+        ("anub", "AnubsAfTableFootjob_3", "Table Edge"),
+    ]),
+    "foot_tandem": ("Foot Play - Together", "pair_ff", "ff", [
+        ("anub", "AnubsLesbianFf_4", "Kneeling Kiss"),
+    ]),
     "foot_pleasure": ("Foot Play", "bed", "mf", [
         ("drago", "_FJ-DragoLayingFootjob_S2", "Reclined"),
         ("drago", "_FJ-DragoHoldingFeet_S2", "Holding Feet"),
@@ -39,11 +67,29 @@ PACKS = {
         ("fox", "FlufyfoxOstimLesbkiss_3", "Close Kiss"),
     ]),
     "threesome_mff": ("Trio MFF", "trio_mff", "mff", [
-        ("oa", "3PLyingTogetherIdleKissF1", "Reclining Kiss"),
-        ("oa", "3PLyingHandholdingDoubleHJ_S2", "Holding Hands"),
+        ("anub", "AnubsFfmBed_3", "Reverse Seat"),
+        ("anub", "AnubsHge_4", "High Arch"),
+        ("billy", "BillyyExt_B_B_3pFFMDog_2", "Kneeling Chain"),
+        ("anub", "AnubsFfmfemdom2_2", "Standing Pivot"),
+        ("anub", "AnubsHge_5", "Leaning Back"),
+        ("billy", "BillyyExt_B_B_3pFFMMisF_3", "Open Hold"),
+        ("oa", "_Sx-3PStandingRearSex_S2", "Standing Reach"),
+        ("oa", "_Sx-Ace3PCowgirlAndCunnilingus_S2", "Tandem Ride"),
+        ("oa", "_Sx-3PCowgirlPlusKissing_S2", "Riding Kiss"),
         ("oa", "3PMissionaryF1_S3", "Face to Face"),
         ("oa", "3PProneSexF1GropingF2_S3", "Prone"),
+        ("oa", "3PBentOverGrope_S2", "Kneeling Caress"),
+        ("oa", "3PSpreadLegsClitorisRub_S2", "Double Touch"),
+        ("oa", "3PStandingHuggingHJ_S2", "Close Caress"),
+        ("oa", "3PLyingHandholdingDoubleHJ_S2", "Holding Hands"),
+        ("oa", "3PStandingCuddle_Embrace", "Standing Embrace"),
+        ("oa", "_Em-3PStandingKissF1", "Kiss and Hold"),
         ("oa", "3PTripleKiss", "Three-Way Kiss"),
+        ("oa", "3PLyingTogetherIdleKissF1", "Reclining Kiss"),
+        ("oa", "_Em-3PSittingHoldingKiss1", "Seated Kiss Right"),
+        ("oa", "3PSittingHoldingKissF2", "Seated Kiss Left"),
+        ("oa", "_Em-3PSpooningSleepingEmbrace", "Side Embrace"),
+        ("oa", "3PSittingHoldingCuddle", "Resting Together"),
     ]),
     "threesome_mmf": ("Trio MMF", "trio_mmf", "mmf", [
         ("fox", "FlufyfoxOstimDoublebjmmf_1", "Kneeling Together"),
@@ -81,8 +127,10 @@ def members(path, suffix):
         start += size
 
 
-def read_selection(src, path):
-    wanted = {key.lower(): roles for _, _, roles, rows in PACKS.values()
+def read_selection(src, path, packs=None):
+    if packs is None:
+        packs = PACKS
+    wanted = {key.lower(): roles for _, _, roles, rows in packs.values()
               for source, key, _ in rows if src == source}
     scenes, clips = {}, {}
     for name, blob in members(path, ".json"):
@@ -122,9 +170,14 @@ CORRECTIONS = {
     "3PMissionaryF1_S3": {0: (.003, .049, 0), 2: (-.040, 0, 0)},
     "3PProneSexF1GropingF2_S3": {0: (.007, .005, 0), 1: (-.045, 0, 0)},
     "3PTripleKiss": {0: (0, -.0138, 0), 1: (.0006, .0065, 0), 2: (-.0007, .0073, 0)},
-    "FlufyfoxOstimDoublebjmmf_1": {0: (-.10, .035, 0), 2: (.10, .035, 0)},
-    "FlufyfoxOstimDoublebjmmf_3": {0: (-.10, .035, 0), 2: (.055, .055, 0)},
-    "BillyyExt_B_B_3pSquatServ_2": {0: (.05, .05, 0), 2: (-.05, .05, 0)},
+    # MMF uses M, F, M in the binary. Preserve the space between both guests.
+    "FlufyfoxOstimDoublebjmmf_1": {0: (-0.045, 0.004, 0), 2: (0.071, 0.002, 0)},
+    "FlufyfoxOstimDoublebjmmf_3": {0: (-0.059, 0.052, 0), 2: (0.019, -0.014, 0)},
+    "BillyyExt_B_B_3pSquatServ_2": {0: (-0.004, 0.028, 0), 2: (-0.012, 0.053, 0)},
+    # FFF. Entwined uses a -90 degree scene yaw, so corrections are local.
+    "FlufyfoxOstim3girlssleep_1": {1: (0.010, 0.032, 0)},
+    "BillyyExt_B_B_L3pOrgy2_2": {0: (0.011, 0.005, 0), 1: (-0.024, -0.005, 0)},
+    "BillyyExt_B_B_L3pOrgy1_2": {1: (-0.011, -0.041, 0), 2: (0.045, -0.135, 0)},
     "_FJ-DragoHoldingFeet_S2": {1: (0, .042, 0)},
     "BillyyExt_B_B_FJ_3": {1: (0, -.13, .035)},
     "AnubsAdultFootjob_3": {1: (0, .075, 0)},
@@ -162,7 +215,71 @@ POSE_TRIMS = {
         1: {"Neck0": (6.59, -2.53, .36), "Head": (12.19, 1.88, .91)},
         2: {"Neck0": (-6.29, 1.74, .82), "Head": (-11.39, -1.77, 1.46)},
     },
+    # MMF. Balance the kneeling height against knee and foot support.
+    "FlufyfoxOstimDoublebjmmf_1": {
+        1: {"L_Thigh": (-0.11, -7.35, -15.15), "L_Calf": (0.44, -3.35, 19.00),
+            "L_Foot": (0, -0.61, -1.18), "R_Thigh": (0.11, 7.34, -15.10),
+            "R_Calf": (-0.49, 3.29, 19.00), "R_Foot": (0, 0.65, -1.26)},
+    },
+    "FlufyfoxOstimDoublebjmmf_3": {
+        1: {"L_Thigh": (-0.05, -2.42, -5.24), "L_Calf": (-0.20, -2.79, 9.16),
+            "L_Foot": (0, 0.24, 1.25), "R_Thigh": (0.05, 2.40, -5.19),
+            "R_Calf": (0.21, 2.79, 9.13), "R_Foot": (0, -0.25, 1.29)},
+    },
+    "BillyyExt_B_B_3pSquatServ_2": {
+        1: {"L_Thigh": (0.01, -5.98, -9.25), "L_Calf": (-1.36, -6.70, 14.53),
+            "L_Foot": (0, 0.54, -1.70), "R_Thigh": (-0.03, 3.39, -10.75),
+            "R_Calf": (1.02, 4.15, 16.48), "R_Foot": (0, -0.37, -1.89)},
+    },
+    # FFF. Allow for the different arm reach and head clearance on FR1.
+    "FlufyfoxOstim3girlssleep_1": {
+        0: {"L_UpperArm": (-0.87, 6.00, -7.73), "L_Forearm": (0.05, 8.73, 6.12)},
+        1: {"L_UpperArm": (-0.55, 2.16, 0.28), "L_Forearm": (-0.02, 4.45, 6.52),
+            "R_UpperArm": (0.47, -3.90, -0.96), "R_Forearm": (-0.10, -5.45, -5.87)},
+        2: {"R_UpperArm": (0.55, -3.04, -7.78), "R_Forearm": (-0.04, -4.83, 2.52),
+            "L_UpperArm": (0.38, -1.84, 2.29), "L_Forearm": (-0.26, -7.68, 16.00)},
+    },
+    "BillyyExt_B_B_L3pOrgy2_2": {
+        1: {"L_UpperArm": (0.58, 11.65, 4.59), "L_Forearm": (0, -4.75, -11.11),
+            "R_UpperArm": (0.33, -2.08, -7.90), "R_Forearm": (-0.01, -2.76, 2.51)},
+        2: {"R_UpperArm": (0.65, -2.20, -2.96), "R_Forearm": (-0.04, -6.73, -4.31),
+            "L_UpperArm": (-0.73, 5.64, 11.03), "L_Forearm": (-0.02, 8.12, -13.22),
+            "L_Thigh": (0.61, -6.34, 6.85), "L_Calf": (0.88, 6.35, 7.51),
+            "L_Foot": (0, -0.32, -5.87)},
+    },
+    "BillyyExt_B_B_L3pOrgy1_2": {
+        0: {"L_Thigh": (-0.04, -0.43, 4.48), "L_Calf": (0.21, -0.73, 1.24),
+            "L_Foot": (0, -0.15, 0.02), "R_Thigh": (0.09, 1.66, 0.52),
+            "R_Calf": (0.57, 2.31, -0.53), "R_Foot": (0, -0.43, -0.15),
+            "L_UpperArm": (-0.02, 0.55, -9.58), "L_Forearm": (-0.06, 1.73, -13.11),
+            "R_UpperArm": (0.65, 5.01, -3.81), "R_Forearm": (0.03, -7.17, -9.56),
+            "Neck0": (0.01, -0.17, -5.26), "Head": (0.01, 0, -0.13)},
+        1: {"L_Thigh": (0.18, -3.67, 0.51), "L_Calf": (-0.05, 2.29, 6.02),
+            "L_Foot": (0, -0.53, 0.31), "R_Thigh": (0.04, 4.33, -1.14),
+            "R_Calf": (0.16, 1.36, 2.83), "R_Foot": (0, 0.29, 0.50)},
+        2: {"Neck0": (-0.61, 3.08, 8.41), "Head": (-1.17, -0.31, -5.08),
+            "L_Thigh": (-0.65, -6.71, 0.22), "L_Calf": (-0.01, -11.27, 1.14),
+            "L_Foot": (0, 0.56, -0.26), "R_Thigh": (0.03, 8.85, 4.20),
+            "R_Calf": (0.23, 1.34, -0.94), "R_Foot": (0, 0.41, 0.67)},
+    },
 }
+
+
+CORRECTIONS.update(mff_alignment.OFFSETS)
+POSE_TRIMS.update(mff_alignment.ROTATIONS)
+POSE_TRIMS.update(foot_alignment.ROTATIONS)
+
+
+def match_panim_precision(actors):
+    """The Billyy and Anub MFF corrections were fitted on exported float32 keys."""
+    quat = struct.Struct("<4f")
+    vector = struct.Struct("<3f")
+    for actor in actors:
+        for track in actor["tracks"]:
+            if track.get("rot") is not None:
+                track["rot"] = [quat.unpack(quat.pack(*panim_normalize(q))) for q in track["rot"]]
+            if track.get("trans") is not None:
+                track["trans"] = [vector.unpack(vector.pack(*v)) for v in track["trans"]]
 
 
 def trim_pose(actors, key):
@@ -211,19 +328,26 @@ def align(actors, poses, anchor, key, metadata):
 
 def build(args):
     archive = {}
-    for src, pattern in SOURCES.items():
+    packs = {name: PACKS[name] for name in args.packs} if args.packs else PACKS
+    sources = {src for _, _, _, rows in packs.values() for src, _, _ in rows}
+    for src in sorted(sources):
+        pattern = SOURCES[src]
         candidates = sorted({p for folder in args.sources for p in folder.glob(pattern)})
         if len(candidates) != 1:
             raise ValueError(f"Expected one {pattern}, found {candidates}")
-        archive[src] = read_selection(src, candidates[0])
+        archive[src] = read_selection(src, candidates[0], packs)
     sky = {s: hk.load_skyrim_skeleton(args.rigs / name)
            for s, name in zip("mf", ["skeleton.hkx", "skeleton_female.hkx"])}
     binds = {s: json.loads((HERE / "rigs" / f"target_{s}r1_bind.json").read_text()) for s in "mf"}
-    for pack, (name, anchor, roles, rows) in PACKS.items():
+    for pack, (name, anchor, roles, rows) in packs.items():
         folder = args.out / pack
         stages = []
         for index, (src, key, label) in enumerate(rows, 1):
             scene, clips = archive[src][key.lower()]
+            if key in foot_alignment.ROOTS:
+                digest = hashlib.sha256(b"".join(clips)).hexdigest()
+                if digest != foot_alignment.SOURCE_SHA256[key]:
+                    raise ValueError(f"{key} source changed. Check the reference alignment.")
             order = [0, 2, 1] if roles == "mmf" else range(len(roles))
             results = [hk.retarget_hkx_to_actor_clip(clips[i], sky[roles[i]], binds[roles[i]],
                                                      int(roles[i] == "f")) for i in order]
@@ -231,10 +355,20 @@ def build(args):
             if count < 3 or any(r["frame_count"] != count or abs(r["fps"] - fps) > 0.01 for r in results):
                 raise ValueError(f"Unsynchronized tracks in {key}: {[(r['fps'],r['frame_count']) for r in results]}")
             actors = [r["actor"] for r in results]
+            if anchor == "trio_mff" and src in ("billy", "anub"):
+                # Compute duration from the same rate stored in the original PANM header.
+                fps, = struct.unpack("<f", struct.pack("<f", fps))
+                match_panim_precision(actors)
             trim_pose(actors, key)
-            poses = [[hk.eval_target_fk_frame(a, binds[roles[i]], frame) for frame in range(count)]
-                     for i, a in zip(order, actors)]
-            align(actors, poses, anchor, key, [scene["actors"][i] for i in order])
+            if key in foot_alignment.ROOTS:
+                # Roots are already fitted to the scene, including the table height.
+                for actor, root in zip(actors, foot_alignment.ROOTS[key], strict=True):
+                    actor["root_offset"] = root
+                    actor["root_yaw"] = 0.0
+            else:
+                poses = [[hk.eval_target_fk_frame(a, binds[roles[i]], frame) for frame in range(count)]
+                         for i, a in zip(order, actors)]
+                align(actors, poses, anchor, key, [scene["actors"][i] for i in order])
             sid = f"{index:02d}_" + re.sub("[^a-z]+", "_", label.lower())
             stage = dict(id=sid, label=label, file=sid + ".panim", loop=True, strip="full",
                          default_speed=1.0, contact_mode="none", oral_role="none",
@@ -252,4 +386,5 @@ if __name__ == "__main__":
     parser.add_argument("--sources", type=Path, nargs="+", required=True)
     parser.add_argument("--rigs", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--packs", nargs="+", choices=sorted(PACKS), help="Build only these packs and load only their source archives")
     build(parser.parse_args())
