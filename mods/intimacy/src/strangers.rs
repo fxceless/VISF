@@ -613,6 +613,7 @@ fn with_book<R>(f: impl FnOnce(&mut Book) -> R) -> R {
                 for p in &people {
                     art::load(p.slot);
                 }
+                art::prepare();
                 b.people = people;
             }
             Err(e) => {

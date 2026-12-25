@@ -206,13 +206,6 @@ fn garments(pieces: impl IntoIterator<Item = usize>) -> Vec<Garment> {
     out
 }
 
-/// One line of the body page: places in `BODY` and in her controls.
-struct Slider {
-    of: usize,
-    more: usize,
-    less: Option<usize>,
-}
-
 struct Room {
     name: &'static str,
     model_key: u64,
@@ -442,39 +435,19 @@ impl Room {
         }
     }
 
-    fn sliders_of(&self, part: usize) -> Vec<Slider> {
-        let at = |id: u32| self.body.iter().position(|c| c.0 == id);
+    /// Her controls that have a slider: `(place in BODY, place in body)`.
+    fn sliders_of(&self, part: usize) -> Vec<(usize, usize)> {
         BODY.iter()
             .enumerate()
-            .filter(|(_, b)| b.2 == BODY_PARTS[part])
-            .filter_map(|(of, b)| Some(Slider { of, more: at(b.0)?, less: at(b.1) }))
+            .filter(|(_, b)| b.1 == BODY_PARTS[part])
+            .filter_map(|(i, b)| Some((i, self.body.iter().position(|c| c.0 == b.0)?)))
             .collect()
     }
 
-    fn sliders(&self) -> Option<Vec<Slider>> {
+    fn sliders(&self) -> Option<Vec<(usize, usize)>> {
         match self.open()?.inside {
             Inside::Body(part) => Some(self.sliders_of(part)),
             _ => None,
-        }
-    }
-
-    /// Where a slider stands and its ends. With a control for less of it the middle is the model's usual one.
-    fn slider_at(&self, s: &Slider) -> (f32, f32, f32) {
-        let more = self.body[s.more].1;
-        match s.less {
-            Some(less) => (more - self.body[less].1, -BODY_RANGE.1, BODY_RANGE.1),
-            None => (more, BODY_RANGE.0, BODY_RANGE.1),
-        }
-    }
-
-    fn slide(&mut self, s: &Slider, by: f32) {
-        let (v, lo, hi) = self.slider_at(s);
-        let v = (v + by).clamp(lo, hi);
-        if let Some(less) = s.less {
-            self.body[less].1 = (-v).max(0.0);
-            self.body[s.more].1 = v.max(0.0);
-        } else {
-            self.body[s.more].1 = v;
         }
     }
 
@@ -636,7 +609,8 @@ impl Room {
             if dir < 2 {
                 self.line = next(self.line, sliders.len());
             } else {
-                self.slide(&sliders[self.line], if onward { BODY_STEP } else { -BODY_STEP });
+                let v = &mut self.body[sliders[self.line].1].1;
+                *v = (*v + if onward { BODY_STEP } else { -BODY_STEP }).clamp(BODY_RANGE.0, BODY_RANGE.1);
             }
             self.note.clear();
         } else if let Some(piece) = self.shown() {
@@ -767,9 +741,9 @@ impl Room {
         if let Some(sliders) = self.sliders() {
             v.rows = sliders
                 .iter()
-                .map(|s| {
-                    let (at, lo, hi) = self.slider_at(s);
-                    Row { name: BODY[s.of].3.into(), on: false, slider: Some((at - lo) / (hi - lo)) }
+                .map(|&(b, i)| {
+                    let t = (self.body[i].1 - BODY_RANGE.0) / (BODY_RANGE.1 - BODY_RANGE.0);
+                    Row { name: BODY[b].2.into(), on: false, slider: Some(t) }
                 })
                 .collect();
             v.prompts = vec![prompt("LESS / MORE", "< >", "< >")];
@@ -1191,9 +1165,9 @@ mod tests {
         PIECES_BY_ITEM.get(&item).map(|&i| 100 + PIECES[i].0 as u32)
     }
 
-    /// Everything she has a slider for, "more" at `v`.
+    /// Everything she has a slider for, at `v`.
     fn controls(v: f32) -> Body {
-        BODY.iter().flat_map(|b| [(b.0, v), (b.1, 0.0)]).filter(|c| c.0 != 0).collect()
+        BODY.iter().map(|b| (b.0, v)).collect()
     }
 
     fn room() -> Room {
@@ -1382,34 +1356,36 @@ mod tests {
         let r = room();
         assert!(r.tabs.iter().all(|t| !t.is_empty()));
         assert_eq!((0..BODY_PARTS.len()).map(|p| r.sliders_of(p).len()).sum::<usize>(), BODY.len());
-        let names: HashSet<&str> = BODY.iter().map(|b| b.3).collect();
+        let names: HashSet<&str> = BODY.iter().map(|b| b.2).collect();
         assert_eq!(names.len(), BODY.len(), "every slider has a name of its own");
         assert!(!names.iter().any(|n| n.contains(|c: char| c.is_ascii_digit())));
-        let ids: Vec<u32> = BODY.iter().flat_map(|b| [b.0, b.1]).filter(|&id| id != 0).collect();
-        assert_eq!(ids.iter().collect::<HashSet<_>>().len(), ids.len());
+        assert_eq!(BODY.iter().map(|b| b.0).collect::<HashSet<_>>().len(), BODY.len());
     }
 
     #[test]
-    fn one_slider_goes_from_less_to_more() {
+    fn every_body_control_has_a_slider_of_its_own() {
         let mut r = room();
         r.group = BODY_GROUP;
         r.pick(0);
-        assert_eq!(r.view().rows[0].name, "Breast size");
-        assert_eq!(r.view().rows[0].slider, Some(0.5), "the model's own is the middle");
-        let (more, less) = (BODY[0].0, BODY[0].1);
-        let at = |r: &Room, id| r.body.iter().find(|b| b.0 == id).unwrap().1;
-        for _ in 0..4 {
-            r.step(3, 0);
+        let names: Vec<String> = r.view().rows.iter().map(|row| row.name.clone()).collect();
+        assert_eq!(names[..2], ["Breasts bigger", "Breasts smaller"]);
+        // Both at once: they are two shapes, not the two ends of one.
+        for line in 0..2 {
+            r.line = line;
+            for _ in 0..4 + 10 * line {
+                r.step(3, 0);
+            }
         }
-        assert!((at(&r, more) - 0.2).abs() < 1e-4 && at(&r, less) == 0.0);
-        for _ in 0..10 {
+        let at = |r: &Room, i: usize| r.body.iter().find(|b| b.0 == BODY[i].0).unwrap().1;
+        assert!((at(&r, 0) - 0.2).abs() < 1e-4 && (at(&r, 1) - 0.7).abs() < 1e-4);
+        for _ in 0..80 {
             r.step(2, 0);
         }
-        assert!(at(&r, more) == 0.0 && (at(&r, less) - 0.3).abs() < 1e-4);
-        // Somebody without the control for less still gets the slider.
-        r.body.retain(|b| b.0 != less);
-        r.step(3, 0);
-        assert!((at(&r, more) - 0.05).abs() < 1e-4);
+        assert!((at(&r, 0) - 0.2).abs() < 1e-4 && (at(&r, 1) - BODY_RANGE.0).abs() < 1e-4);
+        // The controls the first version of the page had are all there.
+        for id in [0x5EBE_BBE7, 0x9B89_A2B0, 0x4716_4EB7, 0x9FFE_C641, 0x1D70_BFC2, 0x596B_89F1, 0x74A5_940E, 0xB392_5C52] {
+            assert!(BODY.iter().any(|b| b.0 == id), "{id:08X}");
+        }
     }
 
     #[test]

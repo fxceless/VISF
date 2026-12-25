@@ -143,8 +143,17 @@ impl Repeat {
     }
 }
 
-/// How bright the lamp is; the first one is off. Kept while the game runs.
-const LIGHTS: [(&str, f32); 4] = [("OFF", 0.0), ("LOW", 10.0), ("MEDIUM", 40.0), ("HIGH", 150.0)];
+/// How bright the lamp is; the first one is off. Kept while the game runs. Up to HIGH is for the night and
+/// for rooms: next to the sun even that is hardly seen, so the last three are for the day.
+const LIGHTS: [(&str, f32); 7] = [
+    ("OFF", 0.0),
+    ("LOW", 10.0),
+    ("MEDIUM", 40.0),
+    ("HIGH", 150.0),
+    ("DAY", 750.0),
+    ("DAY +", 3750.0),
+    ("DAY MAX", 15000.0),
+];
 static LIGHT: AtomicUsize = AtomicUsize::new(0);
 static LIT_FRAME: AtomicU32 = AtomicU32::new(0);
 
@@ -581,6 +590,15 @@ fn begin(now: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_light_is_brighter_than_the_one_before() {
+        assert_eq!(LIGHTS[0].1, 0.0);
+        assert!(LIGHTS.windows(2).all(|w| w[0].1 < w[1].1 && w[0].0 != w[1].0));
+        assert!(LIGHTS.iter().all(|l| l.1.is_finite()));
+        // The brightest is far over the brightest one for the night.
+        assert!(LIGHTS[LIGHTS.len() - 1].1 >= 50.0 * 150.0);
+    }
 
     #[test]
     fn default_framing_shows_her_from_head_to_feet() {

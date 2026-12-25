@@ -388,6 +388,89 @@ fn tile(blocks: &[u8]) -> Vec<u8> {
     out
 }
 
+/// How bright the middle of a picture should be on the phone, and how much it is lifted at least and at most.
+const PHONE_LUMA: f32 = 130.0;
+const PHONE_GAIN: (f32, f32) = (1.25, 6.0);
+
+fn unpack(c: u16) -> [f32; 3] {
+    [(c >> 11) as f32 * 255.0 / 31.0, (c >> 5 & 63) as f32 * 255.0 / 63.0, (c & 31) as f32 * 255.0 / 31.0]
+}
+
+fn pack(p: [f32; 3]) -> u16 {
+    let q = |v: f32, top: f32| (v.clamp(0.0, 255.0) * top / 255.0 + 0.5) as u16;
+    q(p[0], 31.0) << 11 | q(p[1], 63.0) << 5 | q(p[2], 31.0)
+}
+
+/// `gain` times as bright near black and unchanged at white, with the same factor for all three colours.
+fn lifted(p: [f32; 3], gain: f32) -> [f32; 3] {
+    let k = gain / (1.0 + (gain - 1.0) * p[0].max(p[1]).max(p[2]) / 255.0);
+    p.map(|v| v * k)
+}
+
+/// A stored picture as the phone shows it: the phone's small screen is dim next to the game around it, so
+/// all of them are lifted to about the same brightness. Only the two colours of every block change.
+pub fn brighten(stored: &[u8]) -> Box<[u8]> {
+    let mut out: Box<[u8]> = stored.into();
+    if stored.len() != RAW_LEN {
+        return out;
+    }
+    let block = |o: usize| {
+        let c = |i: usize| u16::from_le_bytes([stored[o + i], stored[o + i + 1]]);
+        (c(0), c(2), u32::from_le_bytes([stored[o + 4], stored[o + 5], stored[o + 6], stored[o + 7]]))
+    };
+    // Where she stands, a quarter of the blocks: the colours with the number of dots that have them.
+    let mut seen: Vec<([f32; 3], f32)> = Vec::new();
+    for y in (H / 32..H * 7 / 32).step_by(2) {
+        for x in (W / 16..W * 3 / 16).step_by(2) {
+            let (a, b, dots) = block(tiled_offset(x, y));
+            let (ca, cb) = (unpack(a), unpack(b));
+            let mix = |t: f32| std::array::from_fn(|i| ca[i] + (cb[i] - ca[i]) * t);
+            let four = a > b;
+            let colours = [ca, cb, mix(if four { 1.0 / 3.0 } else { 0.5 }), if four { mix(2.0 / 3.0) } else { [0.0; 3] }];
+            for (i, c) in (0u32..).zip(colours) {
+                let n = (0..16).filter(|d| dots >> (d * 2) & 3 == i).count();
+                if n > 0 {
+                    seen.push((c, n as f32));
+                }
+            }
+        }
+    }
+    let total = seen.iter().map(|s| s.1).sum::<f32>().max(1.0);
+    let (mut lo, mut hi) = PHONE_GAIN;
+    for _ in 0..10 {
+        let g = (lo + hi) / 2.0;
+        let mean = seen
+            .iter()
+            .map(|&(c, n)| {
+                let p = lifted(c, g);
+                (0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]) * n
+            })
+            .sum::<f32>()
+            / total;
+        if mean < PHONE_LUMA { lo = g } else { hi = g }
+    }
+    for o in (0..RAW_LEN).step_by(8) {
+        let (a, b, mut dots) = block(o);
+        let (mut na, mut nb) = (pack(lifted(unpack(a), hi)), pack(lifted(unpack(b), hi)));
+        // Which of the two is larger is also the block's kind, so it has to stay that way.
+        if a > b {
+            if na < nb {
+                std::mem::swap(&mut na, &mut nb);
+                dots ^= 0x5555_5555;
+            } else if na == nb {
+                dots = 0;
+            }
+        } else if na > nb {
+            std::mem::swap(&mut na, &mut nb);
+            dots ^= !(dots >> 1) & 0x5555_5555;
+        }
+        out[o..o + 2].copy_from_slice(&na.to_le_bytes());
+        out[o + 2..o + 4].copy_from_slice(&nb.to_le_bytes());
+        out[o + 4..o + 8].copy_from_slice(&dots.to_le_bytes());
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -418,6 +501,59 @@ mod tests {
         let mut black = vec![[0, 0, 0]; W * H];
         develop(&mut black);
         assert_eq!(mean(&black), 0.0);
+    }
+
+    /// The dots of a stored picture, in the order of its blocks.
+    fn dots(stored: &[u8]) -> Vec<[f32; 3]> {
+        let mut out = Vec::new();
+        for b in stored.chunks_exact(8) {
+            let c = [u16::from_le_bytes([b[0], b[1]]), u16::from_le_bytes([b[2], b[3]])];
+            let (p, q) = (unpack(c[0]), unpack(c[1]));
+            let mix = |t: f32| std::array::from_fn(|i| p[i] + (q[i] - p[i]) * t);
+            let four = c[0] > c[1];
+            let last = if four { mix(2.0 / 3.0) } else { [0.0; 3] };
+            let all = [p, q, mix(if four { 1.0 / 3.0 } else { 0.5 }), last];
+            let i = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
+            out.extend((0..16).map(|d| all[(i >> (d * 2) & 3) as usize]));
+        }
+        out
+    }
+
+    #[test]
+    fn phone_shows_pictures_brighter_and_keeps_every_block_as_it_is() {
+        let light = |v: &[[f32; 3]]| {
+            v.iter().map(|p| 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]).sum::<f32>() / v.len() as f32
+        };
+        // A night picture with a soft gradient, one like a day at the beach, and a black one.
+        let picture = |top: usize| -> Vec<u8> {
+            let rgb: Vec<[u8; 3]> = (0..W * H)
+                .map(|i| {
+                    let v = (top / 2 + (i % W) * top / (2 * W) + (i / W % 7) * top / 40) as u8;
+                    [v, v / 5 * 4, v / 3 * 2]
+                })
+                .collect();
+            tile(&encode_bc1(&rgb))
+        };
+        for (top, wanted) in [(60, 105.0..140.0), (110, 115.0..140.0), (215, 140.0..200.0)] {
+            let before = picture(top);
+            let after = brighten(&before);
+            assert_eq!(after.len(), before.len());
+            let (b, a) = (dots(&before), dots(&after));
+            assert!(light(&a) > light(&b) + 5.0 && wanted.contains(&light(&a)), "{top}: {} {}", light(&b), light(&a));
+            // No dot gets darker (but for rounding), so no block changed its kind or its order.
+            assert!(b.iter().zip(&a).all(|(b, a)| (0..3).all(|i| a[i] > b[i] - 9.0)));
+        }
+        let black = vec![0u8; RAW_LEN];
+        assert_eq!(*brighten(&black), *black);
+        // A see-through dot stays one, and two colours that become one stay what they were.
+        let mut odd = picture(60);
+        odd[..8].copy_from_slice(&[1, 0, 2, 0, 0b1110_0100, 0, 0, 0]);
+        odd[8..16].copy_from_slice(&[0xFF, 0xFF, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+        let after = brighten(&odd);
+        let c = |o: usize| u16::from_le_bytes([after[o], after[o + 1]]);
+        assert!(c(0) <= c(2) && after[4] >> 6 == 3);
+        assert!(c(8) > c(10) || after[12..16] == [0; 4]);
+        assert_eq!(*brighten(&[1, 2, 3]), [1, 2, 3]);
     }
 
     #[test]

@@ -2748,6 +2748,14 @@ fn register_switches() {
         get: strangers::enabled,
         set: strangers::set_enabled,
     });
+    register(Switch {
+        group: "Intimacy",
+        key: "intimacy.bright_photos",
+        label: "Bright Phone Photos",
+        help: "Shows the photos in Strangers much brighter on the phone. The saved photos stay as they are. Restart the game if a change doesn't show.",
+        get: strangers_textures::bright,
+        set: strangers_textures::set_bright,
+    });
     register_choice(Choice {
         group: "Intimacy",
         key: "intimacy.flirt_difficulty",

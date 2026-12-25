@@ -9,10 +9,11 @@
 - **Rename** a contact from her card (L3 / N). **Remove** shows a red warning, and its button waits three seconds.
 - Look at a saved contact who is with you, or focus on her with LT from any distance, and press **R3 / O** for a small menu: new photo, outfit and body, rename, send, copy, remove.
 - Whoever you called or met last is the first card in the Strangers app.
-- **Light** (RT / L) puts a lamp in front of her for a photo or in the changing room: off, low, medium, high.
+- **Light** (RT / L) puts a lamp in front of her for a photo or in the changing room: off, low, medium and high, and three much stronger ones for the day.
 - In the changing room **X / F** takes off what she wears in that place, her own clothes too. Underwear is shown without what goes over it, and **Y / R** chooses between wearing it under the skirt, pants or dress and without them. Pants, shorts and skirts replace each other.
-- The body sliders have the names of what they change (breast size, hip width, thigh muscle and so on), and go from less to more. The body page shows her without clothes; **X / F** shows them again. Which control is which: SixNG's reading of the game's body shapes, through Modmee (GPL-3.0).
+- The body sliders have the names of what they change (breasts bigger, hip width, thigh muscle and so on). All 56 controls have a slider of their own, so "more" and "less" of something can be mixed. The body page shows her without clothes; **X / F** shows them again. Which control is which: SixNG's reading of the game's body shapes, through Modmee (GPL-3.0).
 - **Options**, **Flirt** and **Spend Time** stay on the screen while LT is held on somebody. The game used to hide them for that time.
+- Photos in the Strangers app are shown much brighter, dark ones most, so they are easy to see on the small screen. The saved photos stay as they are. **Bright Phone Photos** in the settings turns it off.
 - Messages wait until a photo is taken, so they are no longer in the picture.
 - A new photo is taken the moment you press the button, and you can go on while it is saved. It used to hide the buttons and wait half a second first, and to ignore a press while she was still turning.
 - Holding Shift while typing a new name always gives a capital letter. At the start of a word it used to give a small one.
