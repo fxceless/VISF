@@ -246,8 +246,11 @@ fn save(s: Session) {
 }
 
 pub fn heads(ped: usize, player: usize) -> Option<(Vec3, Vec3)> {
-    let tag = crate::math::joaat32("SKEL_Head");
-    Some((entity_bone_world_pos(ped, tag)?, entity_bone_world_pos(player, tag)?))
+    Some((head(ped)?, head(player)?))
+}
+
+pub fn head(ped: usize) -> Option<Vec3> {
+    entity_bone_world_pos(ped, crate::math::joaat32("SKEL_Head"))
 }
 
 /// Close: head and shoulders. Far: all of her, head to feet.
@@ -304,17 +307,25 @@ pub fn pump_script_thread_locked(now: u64) {
         }
         FRAMING => {
             let Some(s) = SESSION.lock().ok().and_then(|s| *s) else { return };
-            if s.held || now.saturating_sub(s.since) < TURN_MS || !same(s.ped) {
+            if s.held {
+                let _ = crate::pose::pump_locked(now);
                 return;
             }
-            unsafe { rva::freeze_entity_locked(s.ped.0, true) };
+            if now.saturating_sub(s.since) < TURN_MS || !same(s.ped) {
+                return;
+            }
+            crate::pose::hold_locked(s.ped.0);
             if let Ok(mut g) = SESSION.lock()
                 && let Some(g) = g.as_mut()
             {
                 g.held = true;
             }
         }
+        SAVING => {
+            let _ = crate::pose::pump_locked(now);
+        }
         RELEASE => {
+            crate::pose::release_locked();
             let s = SESSION.lock().ok().and_then(|mut s| s.take());
             if let Some(s) = s {
                 for p in [s.ped, s.player] {

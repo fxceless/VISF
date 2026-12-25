@@ -2040,6 +2040,55 @@ pub fn is_strangers_deck_open() -> bool {
         && is_cellphone_active()
 }
 
+/// Over an open card: who she is and what every button does. The card itself cuts long text off.
+pub fn show_card_bar(now_ms: u64) {
+    use crate::fitting_panel::show;
+    let list = active_profiles();
+    let idx = ACTIVE_PROFILE_IDX.load(Ordering::Acquire).clamp(0, (list.len() - 1) as i32) as usize;
+    let line = crate::strangers::slot_of_tex(list[idx].portrait_tex_id).and_then(crate::strangers::card_line);
+    let Some(line) = line else { return hide_card_bar() };
+    let armed = ARMED_MS.load(Ordering::Acquire);
+    let card = ARMED_CARD.load(Ordering::Acquire);
+    let asked = (armed != 0 && now_ms.saturating_sub(armed) <= 4_000 && card / 4 == idx).then_some(card % 4);
+    let count = format!("{} of {}", list.len() - idx, list.len());
+    CARD_BAR.store(true, Ordering::Release);
+    show(card_bar(list[idx].display_name, &count, &line, asked, !crate::is_kbm_input_active()));
+}
+
+use crate::fitting_panel::{Prompt, View};
+fn card_bar(name: &str, count: &str, line: &str, asked: Option<usize>, pad: bool) -> View {
+    let to = if is_lucia_mode() { "JASON" } else { "LUCIA" };
+    let prompt = |text: String, pad, key| Prompt { text, pad, key };
+    let mut prompts = vec![
+        prompt("REMOVE".into(), "Y", "DEL"),
+        prompt(format!("SEND TO {to}"), "LB", "G"),
+        prompt(format!("COPY TO {to}"), "RB", "C"),
+    ];
+    let card = if let Some(a) = asked {
+        prompts = vec![prompts.swap_remove(a)];
+        let what = match a {
+            0 => format!("Remove {name}?"),
+            1 => format!("Send {name} away? This phone won't have {name} any more."),
+            _ => format!("Copy {name}? {name} stays on this phone too."),
+        };
+        prompts[0].text = format!("PRESS AGAIN: {}", prompts[0].text);
+        format!("{what} Wait 4 seconds to cancel.")
+    } else {
+        prompts.insert(0, prompt("OUTFIT & BODY".into(), "R3", "O"));
+        prompts.insert(0, prompt("NEW PHOTO".into(), "X", "R"));
+        format!("{count}  \u{b7}  {line}")
+    };
+    View { card, prompts, pad, ..View::default() }
+}
+
+static CARD_BAR: AtomicBool = AtomicBool::new(false);
+
+pub fn hide_card_bar() {
+    if CARD_BAR.swap(false, Ordering::AcqRel) {
+        crate::fitting_panel::hide();
+    }
+}
+
 /// X / R on a stranger's card: take a new photo of her.
 pub fn on_new_photo_pressed(now_ms: u64) {
     let list = active_profiles();
@@ -2077,9 +2126,9 @@ pub fn on_card_action(action: CardAction, now_ms: u64) {
         }
         let (name, to) = (list[idx].display_name, if is_lucia_mode() { "Jason" } else { "Lucia" });
         let text = match action {
-            CardAction::Remove => format!("Press it again to remove {name}."),
-            CardAction::Send => format!("Press it again to send {name} to {to}. She leaves this phone."),
-            CardAction::Copy => format!("Press it again to put {name} on {to}'s phone too."),
+            CardAction::Remove => format!("Remove {name}? Press again."),
+            CardAction::Send => format!("Send {name} to {to}? Press again."),
+            CardAction::Copy => format!("Copy {name} to {to}? Press again."),
         };
         crate::undress::request_toast("STRANGERS", &text, 3.5);
         return;
@@ -2881,6 +2930,35 @@ mod tests {
             );
             let prof = PESTER_MALE_NUDE_PROFILES[i];
             assert!(!prof.is_jason && prof.genitals != 0, "male profile {i} missing male genital profile");
+        }
+    }
+}
+
+#[cfg(test)]
+mod card_bar_tests {
+    use super::*;
+
+    const LINE: &str = "Paige, 24  \u{b7}  Met near Vice Beach on 24 Dec 2026  \u{b7}  On both phones  \u{b7}  Own body saved";
+
+    #[test]
+    fn every_button_is_named_and_a_question_shows_only_its_own() {
+        let v = card_bar("Paige", "3 of 14", LINE, None, true);
+        let keys: Vec<_> = v.prompts.iter().map(|p| p.pad).collect();
+        assert_eq!(keys, ["X", "R3", "Y", "LB", "RB"]);
+        for (a, pad) in [(CardAction::Remove, "Y"), (CardAction::Send, "LB"), (CardAction::Copy, "RB")] {
+            let v = card_bar("Paige", "3 of 14", LINE, Some(a as usize), true);
+            assert_eq!((v.prompts.len(), v.prompts[0].pad), (1, pad));
+            assert!(v.card.contains("Paige"));
+        }
+    }
+
+    #[test]
+    #[ignore = "writes pictures to VISF_PANEL_OUT"]
+    fn draw_card_bar() {
+        let out = std::env::var("VISF_PANEL_OUT").unwrap();
+        for (n, asked, pad) in [(1, None, true), (2, Some(1), true), (3, None, false)] {
+            let v = card_bar("Paige", "3 of 14", LINE, asked, pad);
+            crate::fitting_panel::save_bmp(&v, 2560, 1440, &format!("{out}/c{n}.bmp"));
         }
     }
 }

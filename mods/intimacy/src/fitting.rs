@@ -8,6 +8,7 @@
 
 use crate::fitting_panel::{self, DPAD, Prompt, Row, Swatch, View};
 use crate::math::Vec3;
+use crate::pose;
 use crate::rva::{self, entity_handle, is_ped_live};
 use crate::strangers::{self, BODY_RANGE, Body};
 use crate::strangers_studio::{self as studio, Framing};
@@ -165,6 +166,11 @@ struct Room {
     note: String,
     save: bool,
     repeat: [u64; 4],
+    /// The pose menu is open: its tab and line.
+    posing: Option<pose::At>,
+    man: bool,
+    /// Her head for the camera, following slowly: a dance must not shake the picture.
+    anchor: Option<Vec3>,
 }
 
 static PHASE: AtomicU8 = AtomicU8::new(IDLE);
@@ -182,6 +188,8 @@ pub struct Input {
     pub pick: bool,
     /// Show or hide the shirt under it.
     pub layer: bool,
+    /// Open or close the pose menu.
+    pub pose: bool,
     /// Out of the list; from the first page: leave with what she has on.
     pub back: bool,
     /// Leave with what she came in with.
@@ -263,6 +271,9 @@ impl Room {
             note: String::new(),
             save: false,
             repeat: [0; 4],
+            posing: None,
+            man: false,
+            anchor: None,
         }
     }
 
@@ -556,8 +567,73 @@ impl Room {
         !self.flip && self.shown().is_some_and(|i| self.has_on(i) == Some(self.style_of(i)))
     }
 
+    /// The pose menu has the buttons while it is open.
+    fn pose_step(&mut self, dir: usize) {
+        if let Some((tab, line)) = self.posing.as_mut()
+            && dir < 2
+        {
+            let n = pose::lists(self.man)[*tab].len();
+            *line = if dir == 1 { (*line + 1) % n } else { (*line + n - 1) % n };
+        }
+    }
+
+    fn pose_input(&mut self, input: &Input) {
+        let Some((tab, line)) = self.posing.as_mut() else { return };
+        if input.prev_tab || input.next_tab {
+            let n = pose::TITLES.len();
+            (*tab, *line) = ((*tab + if input.next_tab { 1 } else { n - 1 }) % n, 0);
+        }
+        if input.pick {
+            pose::choose((*tab, *line));
+        }
+        if input.layer {
+            pose::toggle_still();
+        }
+        if input.back {
+            self.posing = None;
+        }
+    }
+
+    fn pose_view(&self, (tab, line): pose::At, now: pose::Choice) -> View {
+        let prompt = |text: &str, pad, key| Prompt { text: text.into(), pad, key };
+        View {
+            title: "POSE & EMOTE".into(),
+            beside: self.name.to_uppercase(),
+            tabs: pose::TITLES.to_vec(),
+            tab,
+            row: line,
+            rows: pose::lists(self.man)[tab]
+                .iter()
+                .enumerate()
+                .map(|(i, c)| Row {
+                    name: c.name.into(),
+                    on: now.base == (tab, i) || now.emote == Some((tab, i)),
+                    slider: None,
+                })
+                .collect(),
+            note: self.note.clone(),
+            prompts: vec![
+                prompt(if now.still { "UNFREEZE" } else { "FREEZE" }, "Y", "R"),
+                prompt("SELECT", "A", "ENTER"),
+                prompt("BACK", "B", "BKSP"),
+            ],
+            ..View::default()
+        }
+    }
+
     fn view(&self) -> View {
-        let mut v = View { pad: !crate::is_kbm_input_active(), note: self.note.clone(), ..View::default() };
+        let pad = !crate::is_kbm_input_active();
+        if let Some(at) = self.posing {
+            return View { pad, ..self.pose_view(at, pose::choice()) };
+        }
+        let mut v = self.page();
+        v.pad = pad;
+        v.prompts.insert(0, Prompt { text: "POSE".into(), pad: "LT", key: "T" });
+        v
+    }
+
+    fn page(&self) -> View {
+        let mut v = View { note: self.note.clone(), ..View::default() };
         let prompt = |text: &str, pad, key| Prompt { text: text.into(), pad, key };
         let up = self.path.len().checked_sub(1).map(|n| &self.path[..n]);
         v.title = self.open().map_or("WARDROBE".into(), |s| s.name.to_uppercase());
@@ -700,8 +776,21 @@ pub fn tick(now: u64, scene_active: bool, input: Input) {
             r.repeat[d] = 0;
         } else if r.repeat[d] == 0 || now >= r.repeat[d] {
             r.repeat[d] = now + if r.repeat[d] == 0 { REPEAT_FIRST_MS } else { REPEAT_MS };
-            r.step(d, now);
+            if r.posing.is_some() { r.pose_step(d) } else { r.step(d, now) }
         }
+    }
+    let to = studio::heads(r.ped.0, r.player.0).map(|h| h.0);
+    r.anchor = match (r.anchor, to) {
+        (Some(a), Some(h)) if a.dist(h) < 1.5 => Some(a.add(h.sub(a).scale((dt * 2.0).min(1.0)))),
+        (_, h) => h,
+    };
+    if input.pose {
+        r.posing = if r.posing.is_some() { None } else { Some(pose::choice().base) };
+    }
+    if r.posing.is_some() {
+        r.pose_input(&input);
+        fitting_panel::show(r.view());
+        return;
     }
     if input.prev_tab || input.next_tab {
         r.switch(input.next_tab, now);
@@ -739,16 +828,16 @@ pub fn camera() -> Option<(Vec3, Vec3, f32)> {
     if phase() != OPEN {
         return None;
     }
-    let (ped, player, framing) = {
+    let (ped, player, framing, anchor) = {
         let g = ROOM.try_lock().ok()?;
         let r = g.as_ref()?;
-        (r.ped, r.player, r.framing)
+        (r.ped, r.player, r.framing, r.anchor)
     };
     if !studio::same(ped) || !studio::same(player) {
         return None;
     }
     let (head, viewer) = studio::heads(ped.0, player.0)?;
-    let (pos, at) = studio::frame(head, viewer, framing)?;
+    let (pos, at) = studio::frame(anchor.unwrap_or(head), viewer, framing)?;
     let to = at.sub(pos);
     let flat = to.x.hypot(to.y);
     let left = Vec3::new(-to.y / flat, to.x / flat, 0.0).scale(0.16 * framing.dist());
@@ -781,6 +870,7 @@ pub fn pump_script_thread_locked(now: u64) {
                         unsafe { rva::freeze_entity_locked(who.0, false) };
                     }
                 }
+                pose::release_locked();
             }
             *guard = None;
             PHASE.store(IDLE, Ordering::Release);
@@ -846,6 +936,8 @@ fn begin(now: u64) {
         return;
     }
     r.player = (player, ph);
+    r.man = rva::is_ped_male_human(ped);
+    pose::meet(r.man);
     r.framing = studio::clear_framing(head, viewer).unwrap_or_default();
     (r.before, r.picked, r.want) = (worn.clone(), worn.clone(), worn);
     r.body = crate::body::read(ped);
@@ -869,13 +961,19 @@ fn begin(now: u64) {
 fn dress(now: u64) {
     let Ok(mut guard) = ROOM.lock() else { return };
     let Some(r) = guard.as_mut() else { return };
-    if !studio::same(r.ped) || now < r.next_put_ms {
+    if !studio::same(r.ped) {
         return;
     }
     let ped = r.ped.0;
     if !r.held && now.saturating_sub(r.since) > studio::TURN_MS {
-        unsafe { rva::freeze_entity_locked(ped, true) };
+        pose::hold_locked(ped);
         r.held = true;
+    }
+    if let Some(note) = pose::pump_locked(now) {
+        r.note = note;
+    }
+    if now < r.next_put_ms {
+        return;
     }
     if let Some(piece) = r.shown() {
         r.styles.entry(PIECES[piece].3).or_insert_with(|| wardrobe_live::styles(PIECES[piece].3));
@@ -1139,6 +1237,28 @@ mod tests {
     }
 
     #[test]
+    fn the_pose_menu_opens_over_any_page_and_leaves_it_alone() {
+        let mut r = room();
+        open(&mut r, 3);
+        r.step(3, 0);
+        let (path, shown) = (r.path.clone(), r.shown());
+        assert!(r.view().prompts.iter().any(|p| (p.pad, p.key) == ("LT", "T")));
+        r.posing = Some((0, 0));
+        r.pose_step(0);
+        assert_eq!(r.posing, Some((0, pose::lists(false)[0].len() - 1)));
+        r.pose_step(2);
+        r.pose_input(&Input { next_tab: true, ..Input::default() });
+        r.pose_step(1);
+        assert_eq!(r.posing, Some((pose::EMOTES, 1)));
+        let now = pose::Choice { base: (0, 2), emote: Some((pose::EMOTES, 1)), still: true };
+        let v = r.pose_view((pose::EMOTES, 1), now);
+        assert_eq!(v.rows.iter().filter(|x| x.on).count(), 1);
+        assert!(v.rows[1].on);
+        r.pose_input(&Input { back: true, ..Input::default() });
+        assert_eq!((r.posing, &r.path, r.shown()), (None, &path, shown));
+    }
+
+    #[test]
     fn sliders_stay_in_range() {
         let mut r = room();
         r.group = BODY_GROUP;
@@ -1171,5 +1291,7 @@ mod tests {
         r.pick(0);
         r.line = 2;
         fitting_panel::save_bmp(&r.view(), 2560, 1440, &format!("{out}/p3.bmp"));
+        let v = r.pose_view((0, 5), pose::Choice { base: (0, 3), emote: None, still: true });
+        fitting_panel::save_bmp(&View { pad: true, ..v }, 2560, 1440, &format!("{out}/p4.bmp"));
     }
 }

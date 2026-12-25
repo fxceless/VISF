@@ -5196,6 +5196,34 @@ pub unsafe fn task_scripted_anim_locked(
     blend_in_sec: f32,
     blend_out_sec: f32,
 ) -> Option<usize> {
+    unsafe { scripted_anim_locked(ped, dict_hash, clip_hash, 1.0, duration_ms, flags1, flags2, blend_in_sec, blend_out_sec) }
+}
+
+/// As `task_scripted_anim_locked`, whole clip as a primary task, at `rate` times its speed: 0 stands
+/// still on its first frame.
+pub unsafe fn task_scripted_anim_rate_locked(
+    ped: usize,
+    dict_hash: u32,
+    clip_hash: u32,
+    rate: f32,
+    flags1: u64,
+    blend_sec: f32,
+) -> Option<usize> {
+    unsafe { scripted_anim_locked(ped, dict_hash, clip_hash, rate, -1, flags1, 0, blend_sec, blend_sec) }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn scripted_anim_locked(
+    ped: usize,
+    dict_hash: u32,
+    clip_hash: u32,
+    rate: f32,
+    duration_ms: i32,
+    flags1: u64,
+    flags2: u64,
+    blend_in_sec: f32,
+    blend_out_sec: f32,
+) -> Option<usize> {
     let b = base();
     if b == 0 || !is_valid_ptr(ped) || dict_hash == 0 || clip_hash == 0 {
         return None;
@@ -5211,7 +5239,7 @@ pub unsafe fn task_scripted_anim_locked(
         std::ptr::write_unaligned(p.add(0x08) as *mut u32, dict_hash);
         std::ptr::write_unaligned(p.add(0x0C) as *mut u32, clip_hash);
         std::ptr::write_unaligned(p.add(0x10) as *mut f32, 0.0f32);
-        std::ptr::write_unaligned(p.add(0x14) as *mut f32, 1.0f32);
+        std::ptr::write_unaligned(p.add(0x14) as *mut f32, rate);
         std::ptr::write_unaligned(p.add(0x18) as *mut f32, 1.0f32);
         std::ptr::write_unaligned(p.add(0x1C) as *mut u32, 0u32);
         std::ptr::write_unaligned(p.add(0x20) as *mut f32, blend_in_sec);

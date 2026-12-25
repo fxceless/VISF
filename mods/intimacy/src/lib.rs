@@ -54,6 +54,7 @@ mod strangers_studio;
 mod strangers_textures;
 mod strip_club;
 mod undress;
+mod pose;
 mod wardrobe_live;
 mod wardrobe_table;
 
@@ -1567,6 +1568,9 @@ fn tick_frame() {
         if pad.pressed(gamepad::BTN_RTHUMB) || keys.pressed(b'O' as i32) {
             pester::on_outfit_pressed(now);
         }
+        pester::show_card_bar(now);
+    } else {
+        pester::hide_card_bar();
     }
     let (rx, ry) = pad.right_stick();
     let axis = |plus: u8, minus: u8| keys.held(plus as i32) as i8 as f32 - keys.held(minus as i32) as i8 as f32;
@@ -1604,6 +1608,7 @@ fn tick_frame() {
             pick: hit(gamepad::BTN_A, VK_RETURN as i32),
             undo: hit(gamepad::BTN_X, b'F' as i32),
             layer: hit(gamepad::BTN_Y, b'R' as i32),
+            pose: hit(gamepad::BTN_LT, b'T' as i32),
             back: hit(gamepad::BTN_B, 0x08),
         },
     );

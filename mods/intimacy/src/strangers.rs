@@ -446,15 +446,23 @@ pub fn details(slot: usize) -> Option<String> {
         b.people.iter().find(|p| p.slot == slot).map(|p| {
             let (_, area) = nearest_spot(Vec3::new(p.pos[0], p.pos[1], p.pos[2]));
             format!(
-                "Met near {area} on {}. {CARD_KEYS} LB/G: send to {who}. RB/C: copy to {who}.",
+                "Met near {area} on {}.",
                 day_text(p.met_day),
-                who = other(holder()).1
             )
         })
     })
 }
 
-const CARD_KEYS: &str = "X/R: photo. R3/O: outfit and body. Y/Del: remove.";
+/// The line over her card, where there is room for all of it.
+pub fn card_line(slot: usize) -> Option<String> {
+    let met = details(slot)?;
+    with_book(|b| {
+        let p = b.people.iter().find(|p| p.slot == slot)?;
+        let both = if p.owners == JASON | LUCIA { "  \u{b7}  On both phones" } else { "" };
+        let own = if p.body.is_empty() { "" } else { "  \u{b7}  Own body saved" };
+        Some(format!("{}, {}  \u{b7}  {}{both}{own}", p.name, p.age, met.trim_end_matches('.')))
+    })
+}
 
 /// Calendar date from days since 1970 (Howard Hinnant's algorithm).
 fn day_text(day: u64) -> String {
