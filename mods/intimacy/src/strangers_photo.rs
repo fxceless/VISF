@@ -31,8 +31,15 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 static SHOT: Mutex<Option<Shot>> = Mutex::new(None);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 const HOLD_LIMIT_MS: u64 = 3_200;
+/// From the first framed picture to the photo: a message that was still up has slid away by then.
+const SETTLE_MS: u64 = 900;
 static HELD: Mutex<Option<(usize, u32, u64)>> = Mutex::new(None);
 static HOLDING: AtomicBool = AtomicBool::new(false);
+
+/// A first photo is being taken.
+pub fn is_active() -> bool {
+    ACTIVE.load(Ordering::Acquire)
+}
 
 pub fn cancel() {
     if let Ok(mut guard) = SHOT.lock() {
@@ -69,6 +76,7 @@ pub fn start(ped: usize, slot: usize, generation: u64) {
     });
     ACTIVE.store(true, Ordering::Release);
     drop(guard);
+    crate::undress::hold_toasts();
     // She would already be walking after Jason. The adoption pump holds the natives lock.
     if let Ok(mut held) = HELD.lock() {
         unsafe { rva::freeze_entity_locked(ped, true) };
@@ -227,7 +235,7 @@ pub fn camera(scene_active: bool) -> Option<(Vec3, Vec3, f32)> {
     };
     let initial = *shot.first_frame.get_or_insert(now);
     shot.frames += 1;
-    let trigger = !shot.requested && shot.frames >= 20 && now.saturating_sub(initial) >= 600;
+    let trigger = !shot.requested && shot.frames >= 20 && now.saturating_sub(initial) >= SETTLE_MS;
     shot.requested |= trigger;
     {
         let mut guard = SHOT.try_lock().ok()?;

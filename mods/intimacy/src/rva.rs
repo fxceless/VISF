@@ -2766,19 +2766,52 @@ fn starts_with(rva: usize, entry: &[u8], what: &str) -> bool {
     ok
 }
 
+/// Where the pointer to the game's thread-local storage is among those of this thread, in bytes. `code` reads
+/// the running script's id: the first one in the original game. A launcher that loads the game into its own
+/// process moves it, and puts a call to a few lines of its own (`stub`) where the game had its own first line.
+fn script_storage_at(code: &[u8], stub: impl Fn(i32) -> Option<[u8; 17]>) -> Option<usize> {
+    const FROM_THREAD: [u8; 9] = [0x65, 0x48, 0x8B, 0x04, 0x25, 0x58, 0, 0, 0]; // mov rax, gs:[58h]
+    if code == ENTRY_RUNNING_SCRIPT_ID {
+        return Some(0);
+    }
+    if code.first() != Some(&0xE8) || code.get(9..) != Some(&ENTRY_RUNNING_SCRIPT_ID[9..]) {
+        return None;
+    }
+    let s = stub(i32::from_le_bytes(code[1..5].try_into().ok()?))?;
+    // lea rax, [rax + n]; ret
+    let rest = s.strip_prefix(&FROM_THREAD)?;
+    let at = match *rest {
+        [0x48, 0x8D, 0x80, a, b, c, d, 0xC3] => i32::from_le_bytes([a, b, c, d]),
+        [0x48, 0x8D, 0x40, n, 0xC3, ..] => (n as i8).into(),
+        _ => return None,
+    };
+    usize::try_from(at).ok().filter(|at| at % 8 == 0)
+}
+
+fn running_script_storage() -> Option<usize> {
+    static AT: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *AT.get_or_init(|| {
+        let code = base() + RVA_RUNNING_SCRIPT_ID;
+        let stub = |to: i32| unsafe { rd::<[u8; 17]>(code.wrapping_add(5).wrapping_add_signed(to as isize)) };
+        let at = unsafe { rd::<[u8; ENTRY_RUNNING_SCRIPT_ID.len()]>(code) }.and_then(|c| script_storage_at(&c, stub));
+        match at {
+            Some(at) => tracing::info!("intimacy: the running script is found through +{at:#x}"),
+            None => tracing::warn!("intimacy: the running script looks different in this game version"),
+        }
+        at
+    })
+}
+
 /// Runs `f` as the game does between scripts, with no script running on this thread.
 ///
 /// The game files a hold on a person under the id of the script that asked for it, and only the same script
 /// can take it back. The mod's work runs inside whichever script is up, a different one every time, so a hold
 /// taken in one stayed for good when it was let go in another: the legs walk and the body stays in place.
 fn outside_scripts<R>(f: impl FnOnce() -> R) -> R {
-    static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*OK.get_or_init(|| starts_with(RVA_RUNNING_SCRIPT_ID, ENTRY_RUNNING_SCRIPT_ID, "the running script")) {
-        return f();
-    }
+    let Some(at) = running_script_storage() else { return f() };
     let slots: usize;
     unsafe { std::arch::asm!("mov {}, gs:[0x58]", out(reg) slots, options(nostack, readonly, preserves_flags)) };
-    let Some(block) = unsafe { rd::<usize>(slots) }.filter(|&p| is_valid_ptr(p)) else { return f() };
+    let Some(block) = unsafe { rd::<usize>(slots + at) }.filter(|&p| is_valid_ptr(p)) else { return f() };
     let slot = (block + TLS_RUNNING_SCRIPT_OFF) as *mut usize;
     struct Back(*mut usize, usize);
     impl Drop for Back {
@@ -6301,6 +6334,23 @@ mod tests {
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, PAGE_NOACCESS, VirtualAlloc, VirtualProtect,
     };
+
+    #[test]
+    fn the_running_script_is_found_in_the_game_and_under_a_launcher() {
+        let own = ENTRY_RUNNING_SCRIPT_ID;
+        assert_eq!(script_storage_at(own, |_| None), Some(0));
+        // As VODKA-RDNA leaves it.
+        let mut moved = own.to_vec();
+        moved[..9].copy_from_slice(&[0xE8, 0xFB, 0xE0, 0x08, 0xFB, 0x0F, 0x1F, 0x40, 0x00]);
+        let stub = [0x65, 0x48, 0x8B, 0x04, 0x25, 0x58, 0, 0, 0, 0x48, 0x8D, 0x80, 0x80, 0, 0, 0, 0xC3];
+        assert_eq!(script_storage_at(&moved, |to| (to == -0x4F7_1F05).then_some(stub)), Some(0x80));
+        assert_eq!(script_storage_at(&moved, |_| None), None);
+        let mut other = stub;
+        other[0] = 0x64;
+        assert_eq!(script_storage_at(&moved, |_| Some(other)), None);
+        moved[12] ^= 1;
+        assert_eq!(script_storage_at(&moved, |_| Some(stub)), None);
+    }
 
     #[test]
     fn detects_all_supported_external_detour_shapes_and_rejects_garbage() {

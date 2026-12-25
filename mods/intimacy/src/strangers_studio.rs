@@ -100,7 +100,8 @@ pub struct Input {
     pub prev_tab: bool,
     pub next_tab: bool,
     pub pick: bool,
-    /// Show or hide the shirt under it. In the pose menu: freeze or move.
+    /// Show or hide the shirt under it; from the first page: leave with what she came in with. In the pose
+    /// menu: freeze or move.
     pub layer: bool,
     /// Open or close the pose menu.
     pub pose: bool,
@@ -108,8 +109,8 @@ pub struct Input {
     pub light: bool,
     /// Out of the list; from the first page: leave with what she has on.
     pub back: bool,
-    /// Leave with what she came in with. In the pose menu of a photo: take it.
-    pub undo: bool,
+    /// Take it off. In the pose menu of a photo: take it.
+    pub off: bool,
 }
 
 /// A held button counts once, then again and again.
@@ -351,7 +352,7 @@ pub fn tick(now: u64, scene_active: bool, input: &Input) {
             pose::menu_input(&mut g.posing, input);
             // A picks a pose here: it takes the photo only after it was up again.
             g.armed = false;
-            shoot = input.undo && ready;
+            shoot = input.off && ready;
         } else {
             shoot = input.take && g.armed && ready;
             g.armed |= !input.take;
@@ -549,6 +550,7 @@ fn begin(now: u64) {
         pose::meet(rva::is_ped_male_human(ped));
         PHASE.store(FRAMING, Ordering::Release);
     }
+    crate::undress::hold_toasts();
     crate::strangers_photo::cancel();
     // The player only has no buttons: they stand still by themselves.
     unsafe { rva::task_turn_ped_to_face_entity_locked(ped, player, TURN_TASK_MS) };

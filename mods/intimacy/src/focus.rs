@@ -49,6 +49,7 @@ pub fn pump_script_thread_locked(now: u64) {
     let found = if HELD.load(Ordering::Acquire) { find() } else { None };
     let (ped, handle) = found.and_then(|(p, _)| Some((p, entity_handle(p)?))).unwrap_or((0, 0));
     HANDLE.store(handle, Ordering::Release);
+    crate::prompt::follow_focus(ped != 0);
     if PED.swap(ped, Ordering::AcqRel) != ped
         && let Some((p, by)) = found
     {

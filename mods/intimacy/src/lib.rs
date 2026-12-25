@@ -1594,6 +1594,12 @@ fn tick_frame() {
         return;
     }
     focus::set_held(pad.held(gamepad::BTN_LT) || keys.held(0x02));
+    prompt::set_focus_y(
+        foreground
+            && focus::ped().is_some()
+            && pad.held(gamepad::BTN_Y)
+            && !pad.any_held(gamepad::BTN_LB | gamepad::BTN_RB),
+    );
     if hit(gamepad::BTN_RTHUMB, b'O' as i32) && person_menu::is_offered() {
         person_menu::on_prompt_pressed(now);
         return;
@@ -1630,7 +1636,7 @@ fn tick_frame() {
         prev_tab: hit(gamepad::BTN_LB, b'Q' as i32),
         next_tab: hit(gamepad::BTN_RB, b'E' as i32),
         pick: hit(gamepad::BTN_A, VK_RETURN as i32),
-        undo: hit(gamepad::BTN_X, b'F' as i32),
+        off: hit(gamepad::BTN_X, b'F' as i32),
         layer: hit(gamepad::BTN_Y, b'R' as i32),
         pose: hit(gamepad::BTN_LT, b'T' as i32),
         light: hit(gamepad::BTN_RT, b'L' as i32),

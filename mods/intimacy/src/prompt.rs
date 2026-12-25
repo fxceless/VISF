@@ -11,7 +11,7 @@
 
 use std::ffi::CString;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use crate::gamepad;
 use crate::keybinds::PadBind;
@@ -143,6 +143,17 @@ const FLAG_SCRIPT: u32 = 1;
 /// in the same physical-button bucket while still competing against and evicting conflicting vanilla prompts.
 const FLAG_ALLOW_CONCURRENT_MODES: u32 = 13;
 const FLAG_IGNORE_DISABLED_CONTROL: u32 = 61;
+/// `CUiPrompt::m_types`, one bit per `_UI_PROMPT_SET_TYPE`.
+const UIPROMPT_TYPES_OFF: usize = 0xC60;
+/// Types 5 and 17, as on the game's own prompts while the player focuses on somebody. All others are taken off
+/// the screen for that time: their button counts as not usable.
+const TYPES_WHILE_FOCUSING: u32 = 1 << 5 | 1 << 17;
+/// Why `CPromptSystem` keeps the prompt off the screen, 0 when it doesn't.
+const UIPROMPT_HIDDEN_WHY_OFF: usize = 0xBD8;
+/// Nothing is wrong: it is switched off, or was until this frame.
+const HIDDEN_OFF: i32 = 11;
+/// Prompts about a person: Spend Time, Flirt, and the menu of a saved stranger.
+const ABOUT_A_PERSON: [usize; 3] = [0, 9, 10];
 
 #[repr(C, align(16))]
 struct AlignedPromptParams {
@@ -337,6 +348,41 @@ impl PromptManager {
 
 static PROMPTS: Mutex<PromptManager> = Mutex::new(PromptManager::new());
 static READY: AtomicBool = AtomicBool::new(false);
+/// The player focuses on somebody and holds Y on the controller. The game may not pass that on to a prompt then.
+static FOCUS_Y: AtomicBool = AtomicBool::new(false);
+static LAST_WHY: [AtomicI32; ABOUT_A_PERSON.len()] = [const { AtomicI32::new(0) }; ABOUT_A_PERSON.len()];
+
+/// Every frame, before the prompts are read.
+pub fn set_focus_y(held: bool) {
+    FOCUS_Y.store(held, Ordering::Release);
+}
+
+/// Keeps the prompts about a person on the screen while the player focuses on somebody. Script thread.
+pub fn follow_focus(on: bool) {
+    if !READY.load(Ordering::Acquire) {
+        return;
+    }
+    let mgr = PROMPTS.lock().unwrap_or_else(|e| e.into_inner());
+    for (i, last) in ABOUT_A_PERSON.into_iter().zip(&LAST_WHY) {
+        let slot = &mgr.slots[i];
+        if !is_valid_ptr(slot.ptr) {
+            continue;
+        }
+        let types = (slot.ptr + UIPROMPT_TYPES_OFF) as *mut u32;
+        unsafe {
+            let now = types.read_volatile();
+            let want = if on { now | TYPES_WHILE_FOCUSING } else { now & !TYPES_WHILE_FOCUSING };
+            if now != want {
+                types.write_volatile(want);
+            }
+        }
+        let why = unsafe { rd::<i32>(slot.ptr + UIPROMPT_HIDDEN_WHY_OFF) }.unwrap_or(0);
+        let why = if slot.visible && why != HIDDEN_OFF { why } else { 0 };
+        if last.swap(why, Ordering::AcqRel) != why && why != 0 {
+            tracing::info!("intimacy::prompt: the game keeps '{}' off the screen: {why} (focus={on})", slot.last_text);
+        }
+    }
+}
 
 fn verify_prompt_prologues(base: usize) -> bool {
     let checks: &[(&str, usize, &[u8])] = &[
@@ -811,7 +857,7 @@ fn eval_slot_down(ctrl_count: u8, bits: u8, progress: f32, kb_active: bool) -> b
     }
 }
 
-fn poll_slot_triggered(slot: &mut PromptSlot, label: &str, kb_active: bool) -> bool {
+fn poll_slot_triggered(slot: &mut PromptSlot, label: &str, kb_active: bool, held: bool) -> bool {
     if !slot.visible || !is_valid_ptr(slot.ptr) {
         slot.prev_pressed = false;
         slot.armed_release = false;
@@ -825,7 +871,7 @@ fn poll_slot_triggered(slot: &mut PromptSlot, label: &str, kb_active: bool) -> b
     }
     let bits = unsafe { rd::<u8>(mode + STD_MODE_PRESSED_BITS_OFF) }.unwrap_or(0);
     let progress = unsafe { rd::<f32>(mode + STD_MODE_PROGRESS_OFF) }.unwrap_or(0.0);
-    let down = eval_slot_down(slot.ctrl_count, bits, progress, kb_active);
+    let down = held || eval_slot_down(slot.ctrl_count, bits, progress, kb_active);
     let triggered = step_slot_latch(&mut slot.prev_pressed, &mut slot.armed_release, down);
     if triggered {
         let log_lbl = if slot.last_text.is_empty() { label } else { slot.last_text.as_str() };
@@ -857,8 +903,8 @@ pub fn poll_triggered(kb_active: bool) -> (bool, bool) {
     let Ok(mut mgr) = PROMPTS.try_lock() else {
         return (false, false);
     };
-    let primary = poll_slot_triggered(&mut mgr.slots[0], "Spend Time With Mandy", kb_active);
-    let secondary = poll_slot_triggered(&mut mgr.slots[1], "Send Mandy Home", kb_active);
+    let primary = poll_slot_triggered(&mut mgr.slots[0], "Spend Time With Mandy", kb_active, FOCUS_Y.load(Ordering::Acquire));
+    let secondary = poll_slot_triggered(&mut mgr.slots[1], "Send Mandy Home", kb_active, false);
     (primary, secondary)
 }
 
@@ -870,7 +916,7 @@ pub fn poll_phone_book_triggered() -> bool {
     let Ok(mut mgr) = PROMPTS.try_lock() else {
         return false;
     };
-    poll_slot_triggered(&mut mgr.slots[2], "Text to Book", false)
+    poll_slot_triggered(&mut mgr.slots[2], "Text to Book", false, false)
 }
 
 /// Clears trigger latch on the Fappages phone booking prompt (`slot[2]`).
@@ -928,9 +974,9 @@ pub fn poll_furniture_triggered() -> (bool, bool) {
     let Ok(mut mgr) = PROMPTS.try_lock() else {
         return (false, false);
     };
-    let primary = poll_slot_triggered(&mut mgr.slots[3], "Use Furniture", false)
-        || poll_slot_triggered(&mut mgr.slots[4], "Use Car", false);
-    let secondary = poll_slot_triggered(&mut mgr.slots[5], "Use Backseat", false);
+    let primary = poll_slot_triggered(&mut mgr.slots[3], "Use Furniture", false, false)
+        || poll_slot_triggered(&mut mgr.slots[4], "Use Car", false, false);
+    let secondary = poll_slot_triggered(&mut mgr.slots[5], "Use Backseat", false, false);
     (primary, secondary)
 }
 
@@ -1088,9 +1134,9 @@ pub fn poll_escort_triggered() -> (bool, bool, bool) {
     let Ok(mut mgr) = PROMPTS.try_lock() else {
         return (false, false, false);
     };
-    let p = poll_slot_triggered(&mut mgr.slots[6], "Escort Primary", false);
-    let s = poll_slot_triggered(&mut mgr.slots[7], "Escort Secondary", false);
-    let c = poll_slot_triggered(&mut mgr.slots[8], "Escort Cancel", false);
+    let p = poll_slot_triggered(&mut mgr.slots[6], "Escort Primary", false, false);
+    let s = poll_slot_triggered(&mut mgr.slots[7], "Escort Secondary", false, false);
+    let c = poll_slot_triggered(&mut mgr.slots[8], "Escort Cancel", false, false);
     (p, s, c)
 }
 
@@ -1154,7 +1200,7 @@ pub fn poll_flirt_triggered() -> bool {
     let Ok(mut mgr) = PROMPTS.try_lock() else {
         return false;
     };
-    poll_slot_triggered(&mut mgr.slots[9], "Flirt", false)
+    poll_slot_triggered(&mut mgr.slots[9], "Flirt", false, FOCUS_Y.load(Ordering::Acquire))
 }
 
 /// Clears trigger latch on Jason's Flirt prompt (`slot[9]`).

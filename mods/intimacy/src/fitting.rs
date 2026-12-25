@@ -15,7 +15,7 @@ use crate::strangers_studio::{self as studio, Framing, Input};
 use crate::undress::{self, Piece};
 use crate::wardrobe_live;
 use crate::wardrobe_table::{BODY, KINDS, PIECES};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -32,6 +32,8 @@ const BODY_STEP: f32 = 0.05;
 /// What a kind covers, so a dress replaces top and trousers and the other way round.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Cover {
+    /// Underwear, bikinis, tights: under all the others.
+    Under,
     Upper,
     Lower,
     Full,
@@ -43,10 +45,91 @@ static PIECES_BY_ITEM: LazyLock<HashMap<u32, usize>> =
 
 fn cover(kind: u8) -> Cover {
     match kind {
-        0..=6 => Cover::Upper,
+        6 | 13 => Cover::Under,
+        0..=5 => Cover::Upper,
         10..=14 => Cover::Lower,
         7..=9 | 29 => Cover::Full,
         _ => Cover::Extra,
+    }
+}
+
+const SWIMSUITS: u8 = 7;
+const LEGGINGS: u8 = 14;
+
+/// Putting on something of the kind `new` takes off something of the kind `old` elsewhere on the body.
+fn replaces(new: u8, old: u8) -> bool {
+    match (cover(new), cover(old)) {
+        (Cover::Full, Cover::Upper | Cover::Lower | Cover::Full) | (Cover::Upper | Cover::Lower, Cover::Full) => true,
+        // Pants, shorts or a skirt. Leggings go with each of them.
+        (Cover::Lower, Cover::Lower) => new != LEGGINGS && old != LEGGINGS,
+        (Cover::Under, Cover::Full) => old == SWIMSUITS,
+        (Cover::Full, Cover::Under) => new == SWIMSUITS,
+        _ => false,
+    }
+}
+
+/// Something of the kind `over` hides underwear of the kind `under`.
+fn hides(over: u8, under: u8) -> bool {
+    cover(under) == Cover::Under
+        && match cover(over) {
+            Cover::Full => over != SWIMSUITS,
+            Cover::Upper => under == 6,
+            Cover::Lower => under == 13,
+            _ => false,
+        }
+}
+
+/// What one piece is called on a button.
+fn word(kind: Option<u8>, name: &str) -> &'static str {
+    let is = |w| name.contains(w);
+    match kind {
+        Some(0) if is("Tank") => "TANK TOP",
+        Some(0) if is("T-Shirt") || name.is_empty() => "T-SHIRT",
+        Some(0) => "TOP",
+        Some(1) => "SHIRT",
+        Some(2) => "SWEATSHIRT",
+        Some(3) => "HOODIE",
+        Some(4) => "JACKET",
+        Some(6) if is("Bikini") => "BIKINI TOP",
+        Some(6) if is("Bra") || name.is_empty() => "BRA",
+        Some(6) => "TOP",
+        Some(SWIMSUITS) if is("Swimsuit") => "SWIMSUIT",
+        Some(SWIMSUITS) => "BODYSUIT",
+        Some(8) if is("Jumpsuit") => "JUMPSUIT",
+        Some(8) if is("Romper") => "ROMPER",
+        Some(8) => "DRESS",
+        Some(9) => "SUIT",
+        Some(10) => "PANTS",
+        Some(11) => "SHORTS",
+        Some(12) => "SKIRT",
+        Some(13) if is("Leggings") => "LEGGINGS",
+        Some(13) if is("Tights") => "TIGHTS",
+        Some(13) if is("Bikini") => "BIKINI BOTTOMS",
+        Some(13) => "UNDERWEAR",
+        Some(LEGGINGS) => "LEGGINGS",
+        Some(15) => "SHOES",
+        Some(16) => "SOCKS",
+        Some(17) => "HAT",
+        Some(18) => "HELMET",
+        Some(19) => "MASK",
+        Some(20) => "GLASSES",
+        Some(21) => "HEADPHONES",
+        Some(22) => "NECKLACE",
+        Some(23) => "WATCH",
+        Some(24) => "BRACELET",
+        Some(25) => "RING",
+        Some(26) => "GLOVES",
+        Some(27) => "BAG",
+        Some(28) => "ARMOR",
+        Some(29) => "OUTFIT",
+        Some(31) => "HAIR",
+        Some(32) => "HAIR COLOR",
+        Some(36) => "MAKEUP",
+        Some(37) => "NAILS",
+        Some(38) => "TATTOO",
+        Some(39) => "PIERCING",
+        Some(40) => "GRILL",
+        _ => "THIS",
     }
 }
 
@@ -123,6 +206,13 @@ fn garments(pieces: impl IntoIterator<Item = usize>) -> Vec<Garment> {
     out
 }
 
+/// One line of the body page: places in `BODY` and in her controls.
+struct Slider {
+    of: usize,
+    more: usize,
+    less: Option<usize>,
+}
+
 struct Room {
     name: &'static str,
     model_key: u64,
@@ -151,10 +241,11 @@ struct Room {
     garment: usize,
     colour: usize,
     style: Option<u32>,
-    /// The shirt under it (or over it) is to be hidden or shown, against how it is now.
+    /// The shirt under it (or over it) is to be hidden or shown, against how it is now. With underwear on
+    /// show: what goes over it is on.
     flip: bool,
-    /// The last one hidden, to show again.
-    hidden: Option<Piece>,
+    /// The last ones hidden, to show again.
+    hidden: Vec<Piece>,
     /// What she had on when she came in, what was picked so far, and what she should have on now.
     before: Vec<Piece>,
     picked: Vec<Piece>,
@@ -165,6 +256,9 @@ struct Room {
     trying: bool,
     body_before: Body,
     body: Body,
+    /// The body page shows her without clothes, unless `clothed`.
+    bare: Option<undress::Bare>,
+    clothed: bool,
     note: String,
     save: bool,
     repeat: studio::Repeat,
@@ -254,7 +348,7 @@ impl Room {
             colour: 0,
             style: None,
             flip: false,
-            hidden: None,
+            hidden: Vec::new(),
             before: Vec::new(),
             picked: Vec::new(),
             want: Vec::new(),
@@ -264,6 +358,8 @@ impl Room {
             trying: false,
             body_before: Vec::new(),
             body: Vec::new(),
+            bare: None,
+            clothed: false,
             note: String::new(),
             save: false,
             repeat: studio::Repeat::default(),
@@ -346,20 +442,44 @@ impl Room {
         }
     }
 
-    /// Her controls that have a slider: `(index in BODY, index in body)`.
-    fn sliders_of(&self, part: usize) -> Vec<(usize, usize)> {
+    fn sliders_of(&self, part: usize) -> Vec<Slider> {
+        let at = |id: u32| self.body.iter().position(|c| c.0 == id);
         BODY.iter()
             .enumerate()
-            .filter(|(_, b)| b.2.split_once(": ").is_some_and(|n| n.0 == BODY_PARTS[part]))
-            .filter_map(|(i, b)| Some((i, self.body.iter().position(|c| c.0 == b.0)?)))
+            .filter(|(_, b)| b.2 == BODY_PARTS[part])
+            .filter_map(|(of, b)| Some(Slider { of, more: at(b.0)?, less: at(b.1) }))
             .collect()
     }
 
-    fn sliders(&self) -> Option<Vec<(usize, usize)>> {
+    fn sliders(&self) -> Option<Vec<Slider>> {
         match self.open()?.inside {
             Inside::Body(part) => Some(self.sliders_of(part)),
             _ => None,
         }
+    }
+
+    /// Where a slider stands and its ends. With a control for less of it the middle is the model's usual one.
+    fn slider_at(&self, s: &Slider) -> (f32, f32, f32) {
+        let more = self.body[s.more].1;
+        match s.less {
+            Some(less) => (more - self.body[less].1, -BODY_RANGE.1, BODY_RANGE.1),
+            None => (more, BODY_RANGE.0, BODY_RANGE.1),
+        }
+    }
+
+    fn slide(&mut self, s: &Slider, by: f32) {
+        let (v, lo, hi) = self.slider_at(s);
+        let v = (v + by).clamp(lo, hi);
+        if let Some(less) = s.less {
+            self.body[less].1 = (-v).max(0.0);
+            self.body[s.more].1 = v.max(0.0);
+        } else {
+            self.body[s.more].1 = v;
+        }
+    }
+
+    fn on_body_page(&self) -> bool {
+        self.group == BODY_GROUP
     }
 
     /// The piece on show, as a place in `PIECES`.
@@ -388,19 +508,10 @@ impl Room {
     fn tried_on(&self, piece: usize) -> Vec<Piece> {
         let p = &PIECES[piece];
         let new = Piece { item: p.3, variant: self.style_of(piece), slot: self.slots[&p.3] };
-        let mine = cover(p.0);
         let mut out: Vec<Piece> = self
             .picked
             .iter()
-            .filter(|w| {
-                let there = self.kind_at(w).map(cover);
-                w.slot != new.slot
-                    && !match mine {
-                        Cover::Full => matches!(there, Some(Cover::Upper | Cover::Lower | Cover::Full)),
-                        Cover::Upper | Cover::Lower => there == Some(Cover::Full),
-                        Cover::Extra => false,
-                    }
-            })
+            .filter(|w| w.slot != new.slot && !self.kind_at(w).is_some_and(|old| replaces(p.0, old)))
             .copied()
             .collect();
         out.push(new);
@@ -420,14 +531,76 @@ impl Room {
         // Nearest first: what is under it, then what is over it.
         let on = worn.max_by_key(|p| other(p).map(|k| if k < kind { 10 + k } else { 4 - k })).copied();
         on.map(|p| (p, true)).or_else(|| {
-            let h = self.hidden.filter(|h| other(h).is_some() && !look.iter().any(|p| p.slot == h.slot))?;
-            Some((h, false))
+            let h = self.hidden.iter().find(|h| other(h).is_some() && !look.iter().any(|p| p.slot == h.slot))?;
+            Some((*h, false))
         })
+    }
+
+    /// With underwear on show, what goes over it: `(that, whether she wears it now)`. It comes off to show the
+    /// underwear, and can be put on over it or left off.
+    fn over(&self) -> (Vec<Piece>, bool) {
+        let Some(under) = self.shown().map(|i| PIECES[i].0) else { return (Vec::new(), false) };
+        let over = |list: &[Piece]| -> Vec<Piece> {
+            list.iter().filter(|p| self.kind_at(p).is_some_and(|k| hides(k, under))).copied().collect()
+        };
+        let on = over(&self.picked);
+        if on.is_empty() { (over(&self.hidden), false) } else { (on, true) }
+    }
+
+    fn word(&self, p: &Piece) -> &'static str {
+        word(self.kind_at(p), PIECES_BY_ITEM.get(&p.item).map_or("", |&i| PIECES[i].1))
+    }
+
+    /// What the button for taking something off is about: on a garment what is there now or in its way, in a
+    /// list what she wears of the chosen line.
+    fn removable(&self) -> Option<Piece> {
+        let lines = self.lines();
+        let (items, kind): (Vec<usize>, Option<u8>) = match self.shown() {
+            Some(i) => (vec![i], Some(PIECES[i].0)),
+            None => (lines.get(self.line)?.pieces(), None),
+        };
+        let slots: HashSet<u32> = items.iter().map(|&i| self.slots[&PIECES[i].3]).collect();
+        let items: HashSet<u32> = items.iter().map(|&i| PIECES[i].3).collect();
+        let rank = |p: &Piece| {
+            let there = self.kind_at(p)?;
+            // Her own skin and hair are not in the catalog and stay on.
+            if there > 30 && !PIECES_BY_ITEM.contains_key(&p.item) {
+                None
+            } else if items.contains(&p.item) {
+                Some(0)
+            } else if slots.contains(&p.slot) {
+                Some(1)
+            } else if kind == Some(there) {
+                Some(2)
+            } else {
+                kind.is_some_and(|k| replaces(k, there)).then_some(3)
+            }
+        };
+        self.picked.iter().filter_map(|p| Some((rank(p)?, p))).min_by_key(|x| x.0).map(|x| *x.1)
+    }
+
+    fn take_off(&mut self) {
+        if let Some(p) = self.removable() {
+            self.picked.retain(|w| *w != p);
+            self.settle();
+        }
+    }
+
+    /// She wears what is picked, and nothing is being tried on.
+    fn settle(&mut self) {
+        self.want = self.picked.clone();
+        (self.flip, self.trying) = (self.over().1, false);
+        self.note.clear();
     }
 
     fn with_choice(&self) -> Vec<Piece> {
         let Some(piece) = self.shown() else { return self.picked.clone() };
         let mut look = self.tried_on(piece);
+        let (over, _) = self.over();
+        look.retain(|w| !over.contains(w));
+        if self.flip {
+            look.extend(over);
+        }
         match self.layer().filter(|_| self.flip) {
             Some((p, true)) => look.retain(|w| *w != p),
             Some((p, false)) => look.push(p),
@@ -463,9 +636,7 @@ impl Room {
             if dir < 2 {
                 self.line = next(self.line, sliders.len());
             } else {
-                let (b, i) = sliders[self.line];
-                let by = if onward != BODY[b].1 { BODY_STEP } else { -BODY_STEP };
-                self.body[i].1 = (self.body[i].1 + by).clamp(BODY_RANGE.0, BODY_RANGE.1);
+                self.slide(&sliders[self.line], if onward { BODY_STEP } else { -BODY_STEP });
             }
             self.note.clear();
         } else if let Some(piece) = self.shown() {
@@ -498,6 +669,8 @@ impl Room {
     fn turn_page(&mut self, onward: bool) {
         let n = self.garments().map_or(1, <[Garment]>::len);
         (self.garment, self.colour) = ((self.garment + if onward { 1 } else { n - 1 }) % n, 0);
+        // The next one is to be seen first.
+        self.flip = false;
     }
 
     /// The buttons beside the tabs: another tab, or between garments the next one.
@@ -507,7 +680,7 @@ impl Room {
             self.moved(now);
         } else if self.path.is_empty() {
             self.group = (self.group + if onward { 1 } else { GROUPS.len() - 1 }) % GROUPS.len();
-            self.line = 0;
+            (self.line, self.tries) = (0, 0);
             self.note.clear();
         }
     }
@@ -526,14 +699,15 @@ impl Room {
                 // On what she wears already the button takes it off.
                 self.picked.retain(|w| w.item != PIECES[piece].3);
             } else {
-                if let Some((p, true)) = self.layer().filter(|_| self.flip) {
-                    self.hidden = Some(p);
+                let (over, on) = self.over();
+                if on && !self.flip {
+                    self.hidden = over;
+                } else if let Some((p, true)) = self.layer().filter(|_| self.flip) {
+                    self.hidden = vec![p];
                 }
                 self.picked = self.with_choice();
             }
-            self.want = self.picked.clone();
-            (self.flip, self.trying) = (false, false);
-            self.note.clear();
+            self.settle();
         } else if self.line < self.lines().len() {
             self.path.push(self.line);
             self.line = 0;
@@ -546,7 +720,7 @@ impl Room {
     }
 
     fn flip_layer(&mut self, now: u64) {
-        if self.layer().is_some() {
+        if self.layer().is_some() || !self.over().0.is_empty() {
             self.flip = !self.flip;
             self.moved(now);
         }
@@ -560,7 +734,7 @@ impl Room {
 
     /// What is on show is exactly what she wears.
     fn settled(&self) -> bool {
-        !self.flip && self.shown().is_some_and(|i| self.has_on(i) == Some(self.style_of(i)))
+        self.flip == self.over().1 && self.shown().is_some_and(|i| self.has_on(i) == Some(self.style_of(i)))
     }
 
     fn view(&self) -> View {
@@ -593,13 +767,14 @@ impl Room {
         if let Some(sliders) = self.sliders() {
             v.rows = sliders
                 .iter()
-                .map(|&(b, i)| {
-                    let t = (self.body[i].1 - BODY_RANGE.0) / (BODY_RANGE.1 - BODY_RANGE.0);
-                    let name = BODY[b].2.split_once(": ").map_or(BODY[b].2, |n| n.1);
-                    Row { name: name.into(), on: false, slider: Some(if BODY[b].1 { 1.0 - t } else { t }) }
+                .map(|s| {
+                    let (at, lo, hi) = self.slider_at(s);
+                    Row { name: BODY[s.of].3.into(), on: false, slider: Some((at - lo) / (hi - lo)) }
                 })
                 .collect();
-            v.prompts = vec![prompt("LESS / MORE", "< >", "< >"), prompt("BACK", "B", "BKSP")];
+            v.prompts = vec![prompt("LESS / MORE", "< >", "< >")];
+            v.prompts.extend(self.clothes_prompt());
+            v.prompts.push(prompt("BACK", "B", "BKSP"));
             return v;
         }
         if let (Some(all), Some(piece)) = (self.garments(), self.shown()) {
@@ -619,18 +794,30 @@ impl Room {
                 v.prompts.push(prompt(&format!("WEAR STYLE ({}/{})", at + 1, styles.len()), DPAD, DPAD));
             }
             if let Some((p, shows)) = self.layer() {
-                let what = match self.kind_at(&p) {
-                    Some(1) => "SHIRT",
-                    Some(2) => "SWEATSHIRT",
-                    Some(3) => "HOODIE",
-                    Some(4) => "JACKET",
-                    _ if PIECES_BY_ITEM.get(&p.item).is_some_and(|&i| PIECES[i].1.contains("Tank")) => "TANK TOP",
-                    _ => "T-SHIRT",
-                };
                 let does = if shows { "HIDE" } else { "SHOW" };
-                v.prompts.push(prompt(&format!("{does} {what} ({}/2)", 1 + self.flip as u8), "Y", "R"));
+                v.prompts.push(prompt(&format!("{does} {} ({}/2)", self.word(&p), 1 + self.flip as u8), "Y", "R"));
             }
-            v.prompts.push(prompt(if self.settled() { "REMOVE" } else { "WEAR" }, "A", "ENTER"));
+            let (over, on) = self.over();
+            let outer = match over.as_slice() {
+                [one] => self.word(one),
+                _ => "CLOTHES",
+            };
+            if !over.is_empty() {
+                let (does, n) = if self.flip { ("WITHOUT", 2) } else { ("UNDER", 1) };
+                v.prompts.push(prompt(&format!("{does} {outer} ({n}/2)"), "Y", "R"));
+            }
+            if let Some(p) = self.removable() {
+                v.prompts.push(prompt(&format!("REMOVE {}", self.word(&p)), "X", "F"));
+            }
+            if !self.settled() {
+                let how = match (over.is_empty(), self.flip) {
+                    (true, _) => "WEAR".to_owned(),
+                    (_, true) => format!("WEAR UNDER {outer}"),
+                    (_, false) if on => format!("WEAR WITHOUT {outer}"),
+                    _ => "WEAR".to_owned(),
+                };
+                v.prompts.push(prompt(&how, "A", "ENTER"));
+            }
             v.prompts.push(prompt("BACK", "B", "BKSP"));
             return v;
         }
@@ -647,11 +834,21 @@ impl Room {
             v.beside = self.name.to_uppercase();
             v.tabs = GROUPS.to_vec();
             v.tab = self.group;
-            v.prompts = vec![prompt("UNDO ALL", "X", "F"), prompt("SELECT", "A", "ENTER"), prompt("EXIT", "B", "BKSP")];
-        } else {
-            v.prompts = vec![prompt("SELECT", "A", "ENTER"), prompt("BACK", "B", "BKSP")];
+            v.prompts.push(prompt("UNDO ALL", "Y", "R"));
         }
+        if self.on_body_page() {
+            v.prompts.extend(self.clothes_prompt());
+        } else if let Some(p) = self.removable() {
+            v.prompts.push(prompt(&format!("REMOVE {}", self.word(&p)), "X", "F"));
+        }
+        v.prompts.push(prompt("SELECT", "A", "ENTER"));
+        v.prompts.push(prompt(if self.path.is_empty() { "EXIT" } else { "BACK" }, "B", "BKSP"));
         v
+    }
+
+    fn clothes_prompt(&self) -> Option<Prompt> {
+        let text = if self.clothed { "HIDE CLOTHES" } else { "SHOW CLOTHES" };
+        self.bare.map(|_| Prompt { text: text.into(), pad: "X", key: "F" })
     }
 }
 
@@ -740,21 +937,25 @@ pub fn tick(now: u64, scene_active: bool, input: &Input) {
     if input.pick {
         r.pick(now);
     }
-    if input.layer {
-        r.flip_layer(now);
+    if input.off && r.on_body_page() {
+        (r.clothed, r.tries) = (!r.clothed, 0);
+    } else if input.off {
+        r.take_off();
     }
-    if input.undo && r.path.is_empty() {
+    if input.layer && r.path.is_empty() {
         r.save = false;
         r.tries = 0;
         close("She keeps the look she came in with.");
         return;
+    } else if input.layer {
+        r.flip_layer(now);
     }
     if input.back && !r.path.is_empty() {
         r.go_back();
     } else if input.back && !r.save {
         // The pump saves once she really has on what was picked.
         r.want = r.picked.clone();
-        r.trying = false;
+        (r.trying, r.tries) = (false, 0);
         r.save = true;
         r.note = "Saving...".into();
     }
@@ -880,6 +1081,7 @@ fn begin(now: u64) {
     r.body = crate::body::read(ped);
     r.body_before = r.body.clone();
     r.stock_body();
+    r.bare = undress::bare_of(ped, r.man);
     (r.since, r.last_tick, r.next_put_ms) = (now, now, 0);
     tracing::info!(
         "intimacy/fitting: open for {}: {} pieces, {} body controls, the game's own list: {:?}",
@@ -916,7 +1118,10 @@ fn dress(now: u64) {
     crate::body::set(ped, &r.body);
     r.next_put_ms = now + 60;
     let worn = undress::worn_pieces(ped);
-    let (off, on) = strangers::look_steps(&worn, &r.want);
+    // Only to look at while the sliders are open: what she wears stays as it was picked.
+    let bare = r.bare.filter(|_| r.on_body_page() && !r.clothed && !r.save);
+    let want = bare.map_or_else(|| r.want.clone(), |b| undress::bare_look(b, &r.picked));
+    let (off, on) = strangers::look_steps(&worn, &want);
     if off.is_empty() && on.is_empty() {
         r.tries = 0;
         if r.save {
@@ -931,6 +1136,9 @@ fn dress(now: u64) {
             finish(name, key, ped, handle, worn, changed);
         }
         return;
+    }
+    if r.tries >= 5 && bare.is_some() {
+        return; // as far as the game lets it
     }
     if r.tries >= 5 {
         // The game left it out: back to the last picked look, or to the one she came in with.
@@ -983,9 +1191,14 @@ mod tests {
         PIECES_BY_ITEM.get(&item).map(|&i| 100 + PIECES[i].0 as u32)
     }
 
+    /// Everything she has a slider for, "more" at `v`.
+    fn controls(v: f32) -> Body {
+        BODY.iter().flat_map(|b| [(b.0, v), (b.1, 0.0)]).filter(|c| c.0 != 0).collect()
+    }
+
     fn room() -> Room {
         let mut r = Room::new("Rosie", 1, 0);
-        r.body = BODY.iter().map(|b| (b.0, 0.0)).collect();
+        r.body = controls(0.0);
         r.stock(slot, &[]);
         r.stock_body();
         r
@@ -1169,6 +1382,124 @@ mod tests {
         let r = room();
         assert!(r.tabs.iter().all(|t| !t.is_empty()));
         assert_eq!((0..BODY_PARTS.len()).map(|p| r.sliders_of(p).len()).sum::<usize>(), BODY.len());
+        let names: HashSet<&str> = BODY.iter().map(|b| b.3).collect();
+        assert_eq!(names.len(), BODY.len(), "every slider has a name of its own");
+        assert!(!names.iter().any(|n| n.contains(|c: char| c.is_ascii_digit())));
+        let ids: Vec<u32> = BODY.iter().flat_map(|b| [b.0, b.1]).filter(|&id| id != 0).collect();
+        assert_eq!(ids.iter().collect::<HashSet<_>>().len(), ids.len());
+    }
+
+    #[test]
+    fn one_slider_goes_from_less_to_more() {
+        let mut r = room();
+        r.group = BODY_GROUP;
+        r.pick(0);
+        assert_eq!(r.view().rows[0].name, "Breast size");
+        assert_eq!(r.view().rows[0].slider, Some(0.5), "the model's own is the middle");
+        let (more, less) = (BODY[0].0, BODY[0].1);
+        let at = |r: &Room, id| r.body.iter().find(|b| b.0 == id).unwrap().1;
+        for _ in 0..4 {
+            r.step(3, 0);
+        }
+        assert!((at(&r, more) - 0.2).abs() < 1e-4 && at(&r, less) == 0.0);
+        for _ in 0..10 {
+            r.step(2, 0);
+        }
+        assert!(at(&r, more) == 0.0 && (at(&r, less) - 0.3).abs() < 1e-4);
+        // Somebody without the control for less still gets the slider.
+        r.body.retain(|b| b.0 != less);
+        r.step(3, 0);
+        assert!((at(&r, more) - 0.05).abs() < 1e-4);
+    }
+
+    #[test]
+    fn underwear_shows_without_the_skirt_and_goes_under_it_when_asked() {
+        let mut r = room();
+        wear(&mut r, 0, 1);
+        wear(&mut r, 12, 1);
+        assert_eq!(kinds(&r), [100, 112]);
+        open(&mut r, 13);
+        let tried = |r: &Room| {
+            let mut v: Vec<u32> = r.with_choice().iter().map(|p| p.slot).collect();
+            v.sort();
+            v
+        };
+        let has = |r: &Room, text: &str| r.view().prompts.iter().any(|p| p.text == text);
+        assert_eq!(tried(&r), [100, 113], "to see it");
+        assert!(has(&r, "WEAR WITHOUT SKIRT") && has(&r, "UNDER SKIRT (1/2)"));
+        r.go_back();
+        assert_eq!(r.want, r.picked, "only looked");
+        r.pick(0);
+        r.flip_layer(0);
+        assert!(has(&r, "WEAR UNDER SKIRT") && has(&r, "WITHOUT SKIRT (2/2)"));
+        r.pick(0);
+        assert_eq!(kinds(&r), [100, 112, 113]);
+        assert!(r.settled() && r.view().wearing == Some(true));
+        r.switch(true, 0);
+        assert_eq!(tried(&r), [100, 113], "the next one is seen first too");
+        r.pick(0);
+        assert_eq!(kinds(&r), [100, 113]);
+        assert!(r.settled());
+        r.flip_layer(0);
+        r.pick(0);
+        assert_eq!(kinds(&r), [100, 112, 113], "the skirt is back");
+        // A bra is under the shirt, not under the skirt, and stays on under a dress.
+        open(&mut r, 6);
+        assert_eq!(tried(&r), [106, 112, 113]);
+        r.flip_layer(0);
+        r.pick(0);
+        wear(&mut r, 8, 1);
+        assert_eq!(kinds(&r), [106, 108, 113]);
+    }
+
+    #[test]
+    fn pants_shorts_and_skirts_take_turns() {
+        let mut r = room();
+        wear(&mut r, 12, 1);
+        wear(&mut r, 10, 1);
+        assert_eq!(kinds(&r), [110]);
+        wear(&mut r, 14, 0);
+        wear(&mut r, 12, 1);
+        assert_eq!(kinds(&r), [112, 114]);
+    }
+
+    #[test]
+    fn everything_she_wears_can_be_taken_off() {
+        let mut r = room();
+        // Her own things, not in the catalog: a skirt, hair and skin.
+        let own = |slot| Piece { item: slot + 5_000, variant: 0, slot };
+        r.picked = vec![own(7), own(112), own(131), own(100)];
+        r.want = r.picked.clone();
+        let button = |r: &Room| r.view().prompts.iter().find(|p| p.pad == "X").map(|p| p.text.clone());
+        open(&mut r, 12);
+        assert_eq!(button(&r).as_deref(), Some("REMOVE SKIRT"));
+        r.go_back();
+        assert_eq!(button(&r).as_deref(), Some("REMOVE SKIRT"), "from the list too");
+        open(&mut r, 10);
+        assert_eq!(button(&r).as_deref(), Some("REMOVE SKIRT"), "what is in the way");
+        r.take_off();
+        assert_eq!(kinds(&r), [7, 100, 131]);
+        assert_eq!((r.want == r.picked, button(&r)), (true, None));
+        open(&mut r, 31);
+        assert_eq!(button(&r), None, "she keeps her hair");
+        wear(&mut r, 15, 1);
+        assert_eq!(button(&r).as_deref(), Some("REMOVE SHOES"));
+        assert!(!r.view().prompts.iter().any(|p| p.pad == "A"), "one button for it");
+        open(&mut r, 0);
+        r.take_off();
+        assert_eq!(kinds(&r), [7, 115, 131]);
+    }
+
+    #[test]
+    fn the_body_page_can_show_her_clothes() {
+        let mut r = room();
+        r.group = BODY_GROUP;
+        assert!(!r.view().prompts.iter().any(|p| p.text.contains("CLOTHES")), "nothing to hide");
+        r.bare = Some(undress::Bare::Woman(0, undress::FemaleNudeProfile::lucia_default()));
+        assert!(r.view().prompts.iter().any(|p| p.text == "SHOW CLOTHES" && p.pad == "X"));
+        r.clothed = true;
+        r.pick(0);
+        assert!(r.view().prompts.iter().any(|p| p.text == "HIDE CLOTHES"));
     }
 
     #[test]
@@ -1203,7 +1534,8 @@ mod tests {
     fn draw_panel() {
         let mut r = room();
         let out = std::env::var("VISF_PANEL_OUT").unwrap();
-        r.body = BODY.iter().map(|b| (b.0, 0.3)).collect();
+        r.body = controls(0.3);
+        r.bare = Some(undress::Bare::Woman(0, undress::FemaleNudeProfile::lucia_default()));
         wear(&mut r, 0, 1);
         open(&mut r, 3);
         let many = r.garments().unwrap().iter().position(|g| g.pieces.len() > 4).unwrap();
@@ -1219,5 +1551,8 @@ mod tests {
         fitting_panel::save_bmp(&r.view(), 2560, 1440, &format!("{out}/p3.bmp"));
         let v = pose::menu_view((0, 5), false, r.name, pose::Choice { base: (0, 3), emote: None, still: true });
         fitting_panel::save_bmp(&View { pad: true, ..v }, 2560, 1440, &format!("{out}/p4.bmp"));
+        wear(&mut r, 12, 1);
+        open(&mut r, 13);
+        fitting_panel::save_bmp(&View { pad: true, ..r.view() }, 2560, 1440, &format!("{out}/p5.bmp"));
     }
 }

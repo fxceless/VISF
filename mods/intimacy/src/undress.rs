@@ -989,6 +989,38 @@ pub unsafe fn allow_piece_locked(item: u32, variant: u32) {
     unsafe { whitelist_nude_token_locked(base(), item, variant) };
 }
 
+/// What somebody is without clothes, for the body page of the changing room. Confirmed adults only.
+#[derive(Clone, Copy)]
+pub enum Bare {
+    Woman(usize, FemaleNudeProfile),
+    Man(MaleNudeProfile),
+}
+
+/// Also has the game load what the clothes cover.
+pub fn bare_of(ped: usize, man: bool) -> Option<Bare> {
+    if !is_ped_live(ped) || !crate::adults::is_confirmed(ped) {
+        return None;
+    }
+    queue_outfit_preload(ped, man, false);
+    Some(if man { Bare::Man(resolve_male_profile(ped)) } else { Bare::Woman(ped, resolve_female_profile(ped)) })
+}
+
+/// `look` without its clothes. What the game hasn't loaded yet is left out: ask again.
+pub fn bare_look(bare: Bare, look: &[Piece]) -> Vec<Piece> {
+    let mandy = matches!(bare, Bare::Woman(_, p) if p.is_mandy);
+    let (mut off, keep): (Vec<Piece>, Vec<Piece>) =
+        look.iter().partition(|&&p| piece_should_strip_for(p, StripLevel::Full, mandy));
+    let mut add = match bare {
+        Bare::Woman(_, p) => required_female_pieces(p, look, StripLevel::Full),
+        Bare::Man(p) => required_male_pieces(p, look, StripLevel::Full),
+    };
+    add.retain(|n| item_def_exists(n.item) && !keep.iter().any(|k| k.item == n.item));
+    if let Bare::Woman(ped, _) = bare {
+        sync_guest_skin(ped, StripLevel::Full, look, &mut off, &mut add, item_def_exists);
+    }
+    keep.into_iter().filter(|k| !off.iter().any(|o| o == k)).chain(add).collect()
+}
+
 fn piece_should_strip_for(p: Piece, level: StripLevel, is_mandy: bool) -> bool {
     match level {
         StripLevel::None => false,
@@ -1534,6 +1566,26 @@ pub fn request_toast(title: &str, body: &str, duration_secs: f32) {
     // Keep only the newest pending VISF notification. Modal choices have their own queue.
     st.toasts.clear();
     st.toasts.push_back(ToastMsg { title: t, body: b, duration: duration_secs });
+    HAS_WORK.store(true, Ordering::Release);
+}
+
+/// The toast of ours that may still be on the screen, and until when.
+static LAST_TOAST: Mutex<Option<(u32, u64)>> = Mutex::new(None);
+
+unsafe fn dismiss_own_toast_locked(now_ms: u64) {
+    let last = LAST_TOAST.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some((old, _)) = last.filter(|&(_, until)| now_ms < until) {
+        unsafe { dismiss_feed_toast_locked(old) };
+    }
+}
+
+/// A photo is a picture of the screen: messages wait until it is taken.
+fn toasts_wait() -> bool {
+    crate::strangers_photo::is_active() || crate::strangers_studio::owns_input()
+}
+
+/// A photo is about to be taken: the message on the screen goes away, new ones come after it.
+pub fn hold_toasts() {
     HAS_WORK.store(true, Ordering::Release);
 }
 
@@ -2214,7 +2266,7 @@ fn pump_one_locked(now_ms: u64, allow_entity_cmds: bool) {
             Vec::new()
         };
         let prop_cmds: Vec<PropCmd> = if allow_entity_cmds { st.prop_cmds.drain(..).collect() } else { Vec::new() };
-        let toasts: Vec<ToastMsg> = st.toasts.drain(..).collect();
+        let toasts: Vec<ToastMsg> = if toasts_wait() { Vec::new() } else { st.toasts.drain(..).collect() };
         let modal_cmds: Vec<ModalCmd> = st.modal_cmds.drain(..).collect();
         (cmds, prop_cmds, toasts, modal_cmds)
     };
@@ -2396,13 +2448,11 @@ fn pump_one_locked(now_ms: u64, allow_entity_cmds: bool) {
     }
 
     // 2) Drain queued the Xbox title native Type 1 feed toasts and Channel 7 native modal choice dialogs.
+    if toasts_wait() {
+        unsafe { dismiss_own_toast_locked(now_ms) };
+    }
     for msg in toasts {
-        // Only cancel our own previous Type 1 toast while it could still be live.
-        static LAST_TOAST: std::sync::Mutex<Option<(u32, u64)>> = std::sync::Mutex::new(None);
-        let last = LAST_TOAST.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some((old, _)) = last.filter(|&(_, until)| now_ms < until) {
-            unsafe { dismiss_feed_toast_locked(old) };
-        }
+        unsafe { dismiss_own_toast_locked(now_ms) };
         let handle = unsafe { post_feed_toast_locked(&msg.title, &msg.body, msg.duration) };
         if handle != 0 {
             let until = now_ms.saturating_add((msg.duration.clamp(1.5, 15.0) * 1000.0) as u64);
@@ -2974,6 +3024,18 @@ pub extern "win64" fn hook_unlock(mtx: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bare_look_loses_the_clothes_and_nothing_else() {
+        let piece = |item, slot| Piece { item, variant: 0, slot };
+        // Head, upper body, hair, tattoo; shirt, skirt, underwear, shoes.
+        let body = [piece(1, 0x378A_D10C), piece(2, 0x3817_131D), piece(3, 0x1111_1111), piece(4, 0x2222_2222)];
+        let clothes = [piece(5, TOP_SLOTS[0]), piece(6, 0xA0E3_AB7F), piece(7, SLOT_UNDIES), piece(8, SLOT_SHOES)];
+        let look: Vec<Piece> = body.into_iter().chain(clothes).collect();
+        for bare in [Bare::Woman(0, FemaleNudeProfile::lucia_default()), Bare::Man(MaleNudeProfile::caucasian())] {
+            assert_eq!(bare_look(bare, &look), body);
+        }
+    }
 
     #[test]
     fn valeria_uses_her_own_body_and_tone_only_for_the_matching_contact() {

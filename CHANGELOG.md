@@ -10,9 +10,13 @@
 - Look at a saved contact who is with you, or focus on her with LT from any distance, and press **R3 / O** for a small menu: new photo, outfit and body, rename, send, copy, remove.
 - Whoever you called or met last is the first card in the Strangers app.
 - **Light** (RT / L) puts a lamp in front of her for a photo or in the changing room: off, low, medium, high.
+- In the changing room **X / F** takes off what she wears in that place, her own clothes too. Underwear is shown without what goes over it, and **Y / R** chooses between wearing it under the skirt, pants or dress and without them. Pants, shorts and skirts replace each other.
+- The body sliders have the names of what they change (breast size, hip width, thigh muscle and so on), and go from less to more. The body page shows her without clothes; **X / F** shows them again. Which control is which: SixNG's reading of the game's body shapes, through Modmee (GPL-3.0).
+- **Options**, **Flirt** and **Spend Time** stay on the screen while LT is held on somebody. The game used to hide them for that time.
+- Messages wait until a photo is taken, so they are no longer in the picture.
 - She stands still in the changing room and for a new photo. **Pose** (LT / T) opens a list of poses, emotes and dances from the game; Y / R switches between a frozen and a moving pose.
 - **Flirt** goes to the person you focus on with LT, or without LT to the one in the middle of the screen. It used to pick the closest one in front of you. **Flirt** and **Spend Time** also work from a distance while you focus on the person, and focusing on another guest makes the prompts about her.
-- Fixed people staying pinned in place after they were let go: a hold is now always taken and released outside of any game script. The game files a hold under the script that is running, so one taken in one script and released in another stayed for good.
+- Fixed people staying pinned in place after they were let go: a hold is now always taken and released outside of any game script. The game files a hold under the script that is running, so one taken in one script and released in another stayed for good. This also works under launchers that move the game's thread storage.
 - Up to 52 contacts (was 31). Cards scroll with Up / Down, the left stick or the mouse wheel. A bar over the card shows who she is and what every button does.
 - Portraits are sharper, wait for the picture to settle, and are brightened when it is dark. Photos taken before stay as they are until you retake them.
 - Flirting, contacts, scenes, clubs and escorts check the person against the game's adult and child models, heads and clothes. Anyone who can't be confirmed as an adult is refused.
