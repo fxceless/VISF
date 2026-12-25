@@ -1,5 +1,6 @@
 //! **New photo** for a saved stranger: asked for on her card in the Strangers app, taken when she is
-//! with the player. Both stand still, she faces them, the player frames the picture and presses the button.
+//! with the player, or from her menu wherever she is. She faces the player and stands still, the player frames
+//! the picture and presses the button.
 //! She can be given a pose, an emote or a dance first, and a lamp that stands in front of her.
 //!
 //! What the changing room shares with it is here too: the buttons, the framing and the lamp.
@@ -30,6 +31,9 @@ const FRAME_LIMIT_MS: u64 = 90_000;
 const SAVE_LIMIT_MS: u64 = 6_000;
 /// She gets this long to turn to the player before she is held in place.
 pub const TURN_MS: u64 = 1_200;
+/// The turn is over by itself after that, should she never be held.
+pub const TURN_TASK_MS: i32 = 3_000;
+/// Asked for on her card it starts when she has come this close. From her menu it starts where she is.
 pub const MAX_START_DIST: f32 = 6.0;
 pub const FOV: f32 = 45.0;
 const DIST: (f32, f32) = (0.9, 4.0);
@@ -59,8 +63,12 @@ struct Session {
     name: &'static str,
     model_key: u64,
     since: u64,
+    /// Asked for in her menu: from here, however far away she is.
+    far: bool,
     ped: (usize, u32),
     player: (usize, u32),
+    /// The side the player was on when it began: that is where she looks and where the camera starts.
+    viewer: Vec3,
     held: bool,
     framing: Framing,
     last_tick: u64,
@@ -149,13 +157,13 @@ fn lamp(head: Vec3, viewer: Vec3, f: Framing) -> Option<Vec3> {
 }
 
 /// Script thread, under the natives lock, as often as it comes: a light burns for one frame only.
-pub fn light_locked(ped: usize, player: usize, f: Framing, anchor: Option<Vec3>) {
+pub fn light_locked(ped: usize, viewer: Vec3, f: Framing, anchor: Option<Vec3>) {
     let (name, power) = LIGHTS[LIGHT.load(Ordering::Acquire)];
     let frame = rva::game_frame();
     if power == 0.0 || LIT_FRAME.swap(frame, Ordering::AcqRel) == frame {
         return;
     }
-    let Some(at) = heads(ped, player).and_then(|(head, viewer)| lamp(anchor.unwrap_or(head), viewer, f)) else { return };
+    let Some(at) = anchor.or_else(|| head(ped)).and_then(|head| lamp(head, viewer, f)) else { return };
     unsafe { rva::draw_light_locked(at, [255, 244, 229], 7.0, power) };
     static LOGGED: AtomicUsize = AtomicUsize::new(0);
     if LOGGED.swap(power as usize, Ordering::Relaxed) != power as usize {
@@ -180,8 +188,8 @@ fn toast(text: &str, secs: f32) {
     crate::undress::request_toast("STRANGERS", text, secs);
 }
 
-/// X / R on her card. A second press calls it off.
-pub fn request(name: &'static str, model_key: u64, now: u64) {
+/// X / R on her card, or `far` away in her menu. A second press calls it off.
+pub fn request(name: &'static str, model_key: u64, far: bool, now: u64) {
     let Ok(mut s) = SESSION.lock() else { return };
     match phase() {
         IDLE => {}
@@ -199,8 +207,10 @@ pub fn request(name: &'static str, model_key: u64, now: u64) {
         name,
         model_key,
         since: now,
+        far,
         ped: (0, 0),
         player: (0, 0),
+        viewer: Vec3::default(),
         held: false,
         framing: Framing { angle: 0.75, dist: FULL_BODY_DIST },
         last_tick: now,
@@ -416,11 +426,11 @@ pub fn follow(anchor: Option<Vec3>, head: Option<Vec3>, dt: f32) -> Option<Vec3>
     }
 }
 
-/// Close: head and shoulders. Far: all of her, head to feet.
+/// Close: head and shoulders. Far: all of her, head to feet. How far away the player is doesn't matter.
 pub fn frame(head: Vec3, viewer: Vec3, f: Framing) -> Option<(Vec3, Vec3)> {
     let flat = Vec3::new(viewer.x - head.x, viewer.y - head.y, 0.0);
     let d = flat.len_sq().sqrt();
-    if !(0.05..=12.0).contains(&d) || !head.z.is_finite() || !viewer.z.is_finite() {
+    if !d.is_finite() || d < 0.05 || !head.z.is_finite() {
         return None;
     }
     let dir = flat.scale(1.0 / d).rotate_z(f.angle);
@@ -439,8 +449,7 @@ pub fn camera() -> Option<(Vec3, Vec3, f32)> {
     if !same(s.ped) || !same(s.player) {
         return None;
     }
-    let (head, viewer) = heads(s.ped.0, s.player.0)?;
-    let (pos, at) = frame(s.anchor.unwrap_or(head), viewer, s.framing)?;
+    let (pos, at) = frame(s.anchor.or_else(|| head(s.ped.0))?, s.viewer, s.framing)?;
     Some((pos, at, FOV))
 }
 
@@ -471,7 +480,7 @@ pub fn pump_script_thread_locked(now: u64) {
         FRAMING => {
             let Some(s) = SESSION.lock().ok().and_then(|s| *s) else { return };
             if same(s.ped) && same(s.player) {
-                light_locked(s.ped.0, s.player.0, s.framing, s.anchor);
+                light_locked(s.ped.0, s.viewer, s.framing, s.anchor);
             }
             if s.held {
                 if let Some(note) = pose::pump_locked(now) {
@@ -491,19 +500,14 @@ pub fn pump_script_thread_locked(now: u64) {
         }
         SAVING => {
             if let Some(s) = SESSION.lock().ok().and_then(|s| *s).filter(|s| same(s.ped) && same(s.player)) {
-                light_locked(s.ped.0, s.player.0, s.framing, s.anchor);
+                light_locked(s.ped.0, s.viewer, s.framing, s.anchor);
             }
             let _ = pose::pump_locked(now);
         }
         RELEASE => {
             pose::release_locked();
-            let s = SESSION.lock().ok().and_then(|mut s| s.take());
-            if let Some(s) = s {
-                for p in [s.ped, s.player] {
-                    if same(p) {
-                        unsafe { rva::freeze_entity_locked(p.0, false) };
-                    }
-                }
+            if let Ok(mut s) = SESSION.lock() {
+                *s = None;
             }
             PHASE.store(IDLE, Ordering::Release);
         }
@@ -532,7 +536,7 @@ fn begin(now: u64) {
     else {
         return;
     };
-    if head.dist(viewer) > MAX_START_DIST {
+    if !s.far && head.dist(viewer) > MAX_START_DIST {
         return;
     }
     let framing = clear_framing(head, viewer).unwrap_or_default();
@@ -540,17 +544,15 @@ fn begin(now: u64) {
         let Ok(mut g) = SESSION.lock() else { return };
         let Some(g) = g.as_mut().filter(|g| g.id == s.id) else { return };
         (g.ped, g.player) = ((ped, ph), (player, jh));
-        g.framing = framing;
+        (g.viewer, g.framing) = (viewer, framing);
         (g.since, g.last_tick, g.last_input) = (now, now, now);
         pose::meet(rva::is_ped_male_human(ped));
         PHASE.store(FRAMING, Ordering::Release);
     }
     crate::strangers_photo::cancel();
-    unsafe {
-        rva::freeze_entity_locked(player, true);
-        rva::task_turn_ped_to_face_entity_locked(ped, player, 120_000);
-    }
-    tracing::info!("intimacy/strangers: framing a new photo of {}", s.name);
+    // The player only has no buttons: they stand still by themselves.
+    unsafe { rva::task_turn_ped_to_face_entity_locked(ped, player, TURN_TASK_MS) };
+    tracing::info!("intimacy/strangers: framing a new photo of {} from {:.1} m", s.name, head.dist(viewer));
 }
 
 #[cfg(test)]

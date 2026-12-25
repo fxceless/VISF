@@ -91,7 +91,7 @@ Thanks to [mxft](https://github.com/mxft) for [#124](https://github.com/fxceless
   - Also adds **Lucia** to Jason's native **Contacts** & **WhatUp!** apps with anti-clone live protagonist adoption and `APPLY_OUTFIT` anti-redress protection so NPC Lucia/Jason stay cleanly stripped with zero flashing clothes and restore their exact original outfit on exit.
 
 - **Club & Street Flirting ("Rizz") with Native Rejection Odds & Outdoor Dismissal (Free-Roam as Jason):**
-  - Approach any adult female NPC inside Vice City clubs or out on the streets for a native **`Flirt`** prompt (`[Y / E]`), opening a native 3-choice modal (**Smooth Talk** / **Ask Her Back to Your Place** / **Never Mind**) with native ambient speech lines and realistic acceptance/rejection odds (higher in clubs than on the street).
+  - Approach any adult female NPC inside Vice City clubs or out on the streets for a native **`Flirt`** prompt (`[Y / E]`), or focus on her with **LT** (right mouse button) from further away, opening a native 3-choice modal (**Smooth Talk** / **Ask Her Back to Your Place** / **Never Mind**) with native ambient speech lines and realistic acceptance/rejection odds (higher in clubs than on the street).
   - Accepted NPCs join your native `CPedGroup`, auto-match exact skin-tone nipples, areolas, and whitelisted `fr1` genitals via a 613-entry female head skin-tone table, work with all crib furniture, walls, cars, and pickup truck beds, and can be dismissed anywhere (indoors or outdoors) via native **`Send <Name> Home`**.
 
 - **Lucia Street Escort, Stripper Pole Dancing & Street Twerk (Lucia, Mandy & Vicki):**
@@ -185,7 +185,9 @@ Jason and Lucia each have their own list, and both can flirt with women. After a
 | Copy to the other phone | `C` | `RB` |
 | Remove | `Delete` | `Y` |
 
-**Options without the phone.** While she is with you, look at her from close by, or focus on her with **LT** (right mouse button) from a little further away. A prompt offers her **Options**: **R3** (`O`) opens a small menu with everything from the table.
+**Options without the phone.** While she is with you, look at her from close by, or focus on her with **LT** (right mouse button) from any distance you can see her. A prompt offers her **Options**: **R3** (`O`) opens a small menu with everything from the table. A photo or the changing room started there begins right where she stands.
+
+**Focus decides who it is about.** While you hold **LT** (right mouse button) on somebody, **Flirt**, **Spend Time** and **Options** are for that person only, near or far. Flirt never goes to somebody else who happens to stand closer. With several guests, focus on the one you mean. Without LT, Flirt is for the person close to you in the middle of the screen.
 
 Sending and copying ask first. Removing shows a red warning, and its button only works after three seconds. A new name has up to 14 letters, digits, spaces, `-`, `'` or `.`; type it on the keyboard or pick the letters with the controller.
 

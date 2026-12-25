@@ -127,8 +127,12 @@ struct Room {
     name: &'static str,
     model_key: u64,
     since: u64,
+    /// Asked for in her menu: here, however far away she is.
+    far: bool,
     ped: (usize, u32),
     player: (usize, u32),
+    /// The side the player was on when it opened.
+    viewer: Vec3,
     held: bool,
     framing: Framing,
     last_tick: u64,
@@ -190,8 +194,8 @@ fn toast(text: &str) {
     undress::request_toast("CHANGING ROOM", text, 4.0);
 }
 
-/// Asked for on her card. A second press calls it off.
-pub fn request(name: &'static str, model_key: u64, now: u64) {
+/// Asked for on her card, or `far` away in her menu. A second press calls it off.
+pub fn request(name: &'static str, model_key: u64, far: bool, now: u64) {
     let Ok(mut room) = ROOM.lock() else { return };
     match phase() {
         IDLE => {}
@@ -204,7 +208,7 @@ pub fn request(name: &'static str, model_key: u64, now: u64) {
         WAITING => {}
         _ => return,
     }
-    *room = Some(Room::new(name, model_key, now));
+    *room = Some(Room { far, ..Room::new(name, model_key, now) });
     PHASE.store(WAITING, Ordering::Release);
     drop(room);
     if studio::with_player(name, model_key).is_some() {
@@ -232,8 +236,10 @@ impl Room {
             name,
             model_key,
             since: now,
+            far: false,
             ped: (0, 0),
             player: (0, 0),
+            viewer: Vec3::default(),
             held: false,
             framing: Framing::default(),
             last_tick: now,
@@ -719,8 +725,7 @@ pub fn tick(now: u64, scene_active: bool, input: &Input) {
     if input.light {
         studio::next_light();
     }
-    let to = studio::heads(r.ped.0, r.player.0).map(|h| h.0);
-    r.anchor = studio::follow(r.anchor, to, dt);
+    r.anchor = studio::follow(r.anchor, studio::head(r.ped.0), dt);
     if input.pose {
         r.posing = if r.posing.is_some() { None } else { Some(pose::choice().base) };
     }
@@ -765,16 +770,15 @@ pub fn camera() -> Option<(Vec3, Vec3, f32)> {
     if phase() != OPEN {
         return None;
     }
-    let (ped, player, framing, anchor) = {
+    let (ped, player, viewer, framing, anchor) = {
         let g = ROOM.try_lock().ok()?;
         let r = g.as_ref()?;
-        (r.ped, r.player, r.framing, r.anchor)
+        (r.ped, r.player, r.viewer, r.framing, r.anchor)
     };
     if !studio::same(ped) || !studio::same(player) {
         return None;
     }
-    let (head, viewer) = studio::heads(ped.0, player.0)?;
-    let (pos, at) = studio::frame(anchor.unwrap_or(head), viewer, framing)?;
+    let (pos, at) = studio::frame(anchor.or_else(|| studio::head(ped.0))?, viewer, framing)?;
     let to = at.sub(pos);
     let flat = to.x.hypot(to.y);
     let left = Vec3::new(-to.y / flat, to.x / flat, 0.0).scale(0.16 * framing.dist());
@@ -800,11 +804,6 @@ pub fn pump_script_thread_locked(now: u64) {
                         r.next_put_ms = now + if put(r.ped.0, &off, &on).is_ok() { 700 } else { 150 };
                         r.tries += 1;
                         return;
-                    }
-                }
-                for who in [r.ped, r.player] {
-                    if studio::same(who) {
-                        unsafe { rva::freeze_entity_locked(who.0, false) };
                     }
                 }
                 pose::release_locked();
@@ -851,7 +850,7 @@ fn begin(now: u64) {
         return;
     }
     let (Some(ph), Some((head, viewer))) = (entity_handle(player), studio::heads(ped, player)) else { return };
-    if head.dist(viewer) > studio::MAX_START_DIST {
+    if !r.far && head.dist(viewer) > studio::MAX_START_DIST {
         return;
     }
     let worn = undress::worn_pieces(ped);
@@ -875,6 +874,7 @@ fn begin(now: u64) {
     r.player = (player, ph);
     r.man = rva::is_ped_male_human(ped);
     pose::meet(r.man);
+    r.viewer = viewer;
     r.framing = studio::clear_framing(head, viewer).unwrap_or_default();
     (r.before, r.picked, r.want) = (worn.clone(), worn.clone(), worn);
     r.body = crate::body::read(ped);
@@ -889,10 +889,7 @@ fn begin(now: u64) {
         own.iter().map(|s| (s.name.as_str(), s.parts.len(), s.items.len())).collect::<Vec<_>>()
     );
     PHASE.store(OPEN, Ordering::Release);
-    unsafe {
-        rva::freeze_entity_locked(player, true);
-        rva::task_turn_ped_to_face_entity_locked(ped, player, 600_000);
-    }
+    unsafe { rva::task_turn_ped_to_face_entity_locked(ped, player, studio::TURN_TASK_MS) };
 }
 
 fn dress(now: u64) {
@@ -902,9 +899,7 @@ fn dress(now: u64) {
         return;
     }
     let ped = r.ped.0;
-    if studio::same(r.player) {
-        studio::light_locked(ped, r.player.0, r.framing, r.anchor);
-    }
+    studio::light_locked(ped, r.viewer, r.framing, r.anchor);
     if !r.held && now.saturating_sub(r.since) > studio::TURN_MS {
         pose::hold_locked(ped);
         r.held = true;

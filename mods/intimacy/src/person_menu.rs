@@ -1,7 +1,7 @@
 //! Everything that can be done with a saved stranger, from her card or by looking at her: a new photo, her
 //! outfit and body, another name, sending or copying her to the other phone, removing her.
 //!
-//! Look at her (or focus on her with LT) while she is with the player and a prompt offers the menu. It,
+//! Look at her from close by, or focus on her with LT from anywhere, and a prompt offers the menu. It,
 //! the name being typed and the questions are boxes from `fitting_panel`; while one is open the game gets
 //! no buttons at all.
 
@@ -10,7 +10,7 @@ use crate::math::Vec3;
 use crate::rva::{self, entity_world_pos, is_ped_live, local_player_ped};
 use crate::strangers::{self, Contact, NAME_MARKS, NAME_MAX};
 use crate::strangers_studio::{self as studio, Repeat, again};
-use crate::{fitting, pester, undress};
+use crate::{fitting, focus, pester, undress};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
@@ -63,9 +63,8 @@ static PHASE: AtomicU8 = AtomicU8::new(CLOSED);
 /// How often the script thread looks whether she is being looked at.
 const LOOK_MS: u64 = 60;
 static NEXT_LOOK: AtomicU64 = AtomicU64::new(0);
-/// The prompt is on the screen, and the player focuses on somebody (LT, right mouse button).
+/// The prompt is on the screen.
 static OFFERED: AtomicBool = AtomicBool::new(false);
-static FOCUS: AtomicBool = AtomicBool::new(false);
 
 /// The buttons. Pressed this frame unless it says held.
 #[derive(Default, Clone, Debug, PartialEq)]
@@ -95,10 +94,6 @@ pub fn is_offered() -> bool {
     OFFERED.load(Ordering::Acquire)
 }
 
-pub fn set_focus(on: bool) {
-    FOCUS.store(on, Ordering::Release);
-}
-
 fn open(who: Contact, screen: Screen, here: bool, now: u64) {
     if let Ok(mut m) = MENU.lock()
         && !owns_input()
@@ -110,7 +105,7 @@ fn open(who: Contact, screen: Screen, here: bool, now: u64) {
 
 /// A button on her card.
 pub fn choose(who: Contact, action: Action, now: u64) {
-    if let Some(screen) = start(&who, action, now) {
+    if let Some(screen) = start(&who, action, false, now) {
         open(who, screen, false, now);
     }
 }
@@ -124,11 +119,11 @@ pub fn on_prompt_pressed(now: u64) {
     }
 }
 
-/// Does it, or says what to ask first.
-fn start(who: &Contact, action: Action, now: u64) -> Option<Screen> {
+/// Does it, or says what to ask first. `here`: the player looks at her.
+fn start(who: &Contact, action: Action, here: bool, now: u64) -> Option<Screen> {
     match action {
-        Action::Photo => studio::request(who.name, who.model_key, now),
-        Action::Outfit => fitting::request(who.name, who.model_key, now),
+        Action::Photo => studio::request(who.name, who.model_key, here, now),
+        Action::Outfit => fitting::request(who.name, who.model_key, here, now),
         Action::Rename => return Some(Screen::Rename { text: String::new(), at: (0, 0), wrong: None }),
         Action::Send => return Some(Screen::HandOver { copy: false }),
         Action::Copy => return Some(Screen::HandOver { copy: true }),
@@ -278,7 +273,7 @@ pub fn tick(now: u64, scene_active: bool, b: &Buttons, idle: bool, pad: bool) {
             let who = m.who;
             if !asked {
                 // Out of the list: a question first, or straight to the photo or the changing room.
-                match start(&who, action, now) {
+                match start(&who, action, m.here, now) {
                     Some(screen) => m.screen = screen,
                     None => return close(guard),
                 }
@@ -380,14 +375,13 @@ fn toast(text: &str) {
 // The prompt
 // ---------------------------------------------------------------------------------------------------
 
-/// She is in front of the player: close by, or further away with the player focusing on her.
-fn looks_at(player: Vec3, yaw: f32, her: Vec3, focus: bool) -> bool {
+/// She is close by, in front of the player.
+fn looks_at(player: Vec3, yaw: f32, her: Vec3) -> bool {
     let (dx, dy) = (her.x - player.x, her.y - player.y);
     let dist = dx.hypot(dy);
     let (sin, cos) = yaw.sin_cos();
     let facing = (dy * cos - dx * sin) / dist.max(0.01);
-    let (far, narrow) = if focus { (7.0, 0.5) } else { (3.0, 0.6) };
-    (0.3..far).contains(&dist) && (her.z - player.z).abs() < 1.8 && facing > narrow
+    (0.3..3.0).contains(&dist) && (her.z - player.z).abs() < 1.8 && facing > 0.6
 }
 
 pub fn has_script_work() -> bool {
@@ -405,7 +399,7 @@ fn wanted() -> Option<Contact> {
         return None;
     }
     let at = (entity_world_pos(player)?, entity_world_pos(ped)?);
-    looks_at(at.0, rva::entity_yaw(player), at.1, FOCUS.load(Ordering::Acquire)).then(present)?
+    focus::picks(ped, looks_at(at.0, rva::entity_yaw(player), at.1)).then(present)?
 }
 
 /// Script thread, under the natives lock.
@@ -462,8 +456,8 @@ mod tests {
         m.step(&up, 10);
         assert_eq!(m.screen, Screen::Options(5));
         assert!(matches!(m.step(&Buttons { a: true, ..Buttons::default() }, 20), Step::Do(Action::Remove)));
-        assert!(matches!(start(&ROSIE, Action::Remove, 20), Some(Screen::Remove { since: 20 })));
-        assert_eq!(start(&ROSIE, Action::Copy, 20), Some(Screen::HandOver { copy: true }));
+        assert!(matches!(start(&ROSIE, Action::Remove, true, 20), Some(Screen::Remove { since: 20 })));
+        assert_eq!(start(&ROSIE, Action::Copy, true, 20), Some(Screen::HandOver { copy: true }));
     }
 
     #[test]
@@ -507,14 +501,13 @@ mod tests {
     }
 
     #[test]
-    fn she_is_looked_at_from_the_front_and_further_with_focus() {
+    fn she_is_looked_at_from_the_front_and_close() {
         let (me, north) = (Vec3::new(0.0, 0.0, 0.0), 0.0);
-        assert!(looks_at(me, north, Vec3::new(0.3, 2.0, 0.0), false));
-        assert!(!looks_at(me, north, Vec3::new(0.0, -2.0, 0.0), false));
-        assert!(!looks_at(me, north, Vec3::new(0.0, 5.0, 0.0), false));
-        assert!(looks_at(me, north, Vec3::new(0.0, 5.0, 0.0), true));
-        assert!(looks_at(me, std::f32::consts::FRAC_PI_2, Vec3::new(-2.0, 0.0, 0.0), false));
-        assert!(!looks_at(me, north, Vec3::new(0.0, 2.0, 3.0), true));
+        assert!(looks_at(me, north, Vec3::new(0.3, 2.0, 0.0)));
+        assert!(!looks_at(me, north, Vec3::new(0.0, -2.0, 0.0)));
+        assert!(!looks_at(me, north, Vec3::new(0.0, 5.0, 0.0)));
+        assert!(looks_at(me, std::f32::consts::FRAC_PI_2, Vec3::new(-2.0, 0.0, 0.0)));
+        assert!(!looks_at(me, north, Vec3::new(0.0, 2.0, 3.0)));
     }
 
     #[test]

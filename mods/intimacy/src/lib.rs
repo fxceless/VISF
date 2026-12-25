@@ -32,6 +32,7 @@ mod female_skin_table;
 mod fitting;
 mod fitting_panel;
 mod flirt;
+mod focus;
 mod furniture;
 mod furniture_catalog;
 mod gamepad;
@@ -1592,7 +1593,7 @@ fn tick_frame() {
         person_menu::tick(now, active, &boxed, !kb_any && !pad.any_button_held(), !is_kbm_input_active());
         return;
     }
-    person_menu::set_focus(pad.held(gamepad::BTN_LT) || keys.held(0x02));
+    focus::set_held(pad.held(gamepad::BTN_LT) || keys.held(0x02));
     if hit(gamepad::BTN_RTHUMB, b'O' as i32) && person_menu::is_offered() {
         person_menu::on_prompt_pressed(now);
         return;

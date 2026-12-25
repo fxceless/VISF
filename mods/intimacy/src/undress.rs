@@ -2885,6 +2885,7 @@ fn pump_script_work_locked() {
     let flirt_work = crate::flirt::has_script_work();
     let strip_club_work = crate::strip_club::has_script_work();
     let strangers_work = crate::strangers::has_script_work();
+    let focus_work = crate::focus::has_script_work();
     if undress_work
         || bootycall_work
         || fappages_prompt_work
@@ -2893,6 +2894,7 @@ fn pump_script_work_locked() {
         || flirt_work
         || strip_club_work
         || strangers_work
+        || focus_work
     {
         let entered = IN_HOOK.with(|f| {
             if f.get() {
@@ -2905,6 +2907,10 @@ fn pump_script_work_locked() {
         if entered {
             if undress_work {
                 pump_one_locked(crate::now_ms(), false);
+            }
+            // Before the prompts: they go by it.
+            if focus_work {
+                crate::focus::pump_script_thread_locked(crate::now_ms());
             }
             if bootycall_work {
                 unsafe { crate::bootycall::pump_script_thread_locked(crate::now_ms()) };

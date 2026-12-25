@@ -396,6 +396,19 @@ pub(super) fn roll_0_99(now_ms: u64, handle: u32, salt: u64) -> u32 {
     (x % 100) as u32
 }
 
+/// How well `ped` fits as the one the prompt is for, less is better: the one the player focuses on, wherever
+/// that is, or else the one close by who is in the middle of the screen, not just the closest.
+fn candidate_score(focused: Option<usize>, ped: usize, player: (Vec3, f32), at: Vec3) -> Option<f32> {
+    if let Some(p) = focused {
+        return (p == ped).then_some(0.0);
+    }
+    let close = score_flirt_candidate(player.0, player.1, at)?;
+    match crate::rva::gameplay_cam_frame() {
+        Some((cam, forward, _)) => crate::focus::off_centre(cam, forward, at),
+        None => Some(close),
+    }
+}
+
 /// Pure forward-cone target scorer: returns `Some(score)` (lower = better) iff `target_pos` is
 /// within `FLIRT_MAX_DIST_M`, `FLIRT_MAX_DZ_M`, and Jason's forward facing cone.
 pub fn score_flirt_candidate(player_pos: Vec3, player_yaw: f32, target_pos: Vec3) -> Option<f32> {
@@ -566,6 +579,9 @@ struct FlirtState {
     pending_approach: Option<FlirtApproach>,
     pending_abort: bool,
     last_scan_ms: u64,
+    last_focus: Option<usize>,
+    /// The talk is over when the two are further apart than this.
+    reach: f32,
     roll_counter: u64,
     player_anim: Option<PendingAnim>,
     target_anim: Option<PendingAnim>,
@@ -594,6 +610,8 @@ impl FlirtState {
             pending_approach: None,
             pending_abort: false,
             last_scan_ms: 0,
+            last_focus: None,
+            reach: FLIRT_ABORT_DIST_M,
             roll_counter: 0,
             player_anim: None,
             target_anim: None,
@@ -690,7 +708,7 @@ pub fn tick_frame(foreground: bool, game_paused: bool, scene_active: bool) {
         let limit = if matches!(st.phase, FlirtPhase::Approaching { .. }) {
             AMBIENT_APPROACH_ABORT_DIST_M
         } else {
-            FLIRT_ABORT_DIST_M
+            st.reach
         };
         if let (Some(ppos), Some(tpos)) = (entity_world_pos(player), entity_world_pos(st.target_ped)) {
             if ppos.dist(tpos) > limit || !is_ped_live(st.target_ped) || is_ped_dead_or_dying(st.target_ped) {
@@ -706,7 +724,10 @@ pub fn tick_frame(foreground: bool, game_paused: bool, scene_active: bool) {
 
     // Idle: poll native `CUiPrompt` trigger if prompt is visible.
     if st.prompt_visible && !crate::native_ui::is_modal_open() && crate::prompt::poll_flirt_triggered() {
-        if st.candidate_ped != 0 && is_ped_live(st.candidate_ped) {
+        // The player may have turned to somebody else since the last look around.
+        if st.candidate_ped != 0 && is_ped_live(st.candidate_ped) && crate::focus::picks(st.candidate_ped, true) {
+            let apart = entity_world_pos(player).zip(entity_world_pos(st.candidate_ped)).map_or(0.0, |(a, b)| a.dist(b));
+            st.reach = FLIRT_ABORT_DIST_M.max(apart + 5.0);
             st.target_ped = st.candidate_ped;
             st.target_handle = st.candidate_handle;
             st.target_club = st.candidate_club;
@@ -716,11 +737,12 @@ pub fn tick_frame(foreground: bool, game_paused: bool, scene_active: bool) {
         }
     }
 
-    // Throttle live `CPedPool` scan to ~5.5 Hz.
-    if now.saturating_sub(st.last_scan_ms) < SCAN_INTERVAL_MS {
+    // Throttle live `CPedPool` scan to ~5.5 Hz. A new focus counts at once.
+    let focused = crate::focus::ped();
+    if now.saturating_sub(st.last_scan_ms) < SCAN_INTERVAL_MS && focused == st.last_focus {
         return;
     }
-    st.last_scan_ms = now;
+    (st.last_scan_ms, st.last_focus) = (now, focused);
 
     if crate::native_ui::is_modal_open() {
         if st.prompt_visible {
@@ -744,14 +766,14 @@ pub fn tick_frame(foreground: bool, game_paused: bool, scene_active: bool) {
         if st.cooldowns.is_cooled_down(handle, now) || crate::bootycall::is_dismissing_ped(ped, handle) {
             return;
         }
-        let Some(score) = score_flirt_candidate(ppos, pyaw, tpos) else { return };
+        let Some(score) = candidate_score(focused, ped, (ppos, pyaw), tpos) else { return };
         if best.map_or(true, |(bs, _, _)| score < bs) && can_flirt_with(ped) {
             best = Some((score, ped, handle));
         }
     });
 
     // Preserve proximity-based manual interaction priority on standalone VISF.
-    if best.is_none() && is_jason_ped(player) && !st.prompt_visible && !st.pending_start_flirt && !st.pending_abort
+    if best.is_none() && focused.is_none() && is_jason_ped(player) && !st.prompt_visible && !st.pending_start_flirt && !st.pending_abort
         && crate::ambient::enabled() && crate::game_is_foreground()
     {
         let FlirtState { ambient, cooldowns, .. } = &mut *st;
@@ -956,9 +978,10 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
         crate::native_ui::open_flirt_choice_modal(is_club, st.target_club, false);
         st.phase = FlirtPhase::Choosing { started_ms: now_ms };
         tracing::info!(
-            "intimacy/flirt: started interaction with ped={target:#x} (handle={:#x}, club={:?})",
+            "intimacy/flirt: started interaction with ped={target:#x} (handle={:#x}, club={:?}, focused={})",
             st.target_handle,
-            st.target_club
+            st.target_club,
+            st.last_focus == Some(target)
         );
         return;
     }
