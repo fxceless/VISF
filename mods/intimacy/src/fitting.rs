@@ -1050,7 +1050,7 @@ fn begin(now: u64) {
     r.man = rva::is_ped_male_human(ped);
     pose::meet(r.man);
     r.viewer = viewer;
-    r.framing = studio::clear_framing(head, viewer).unwrap_or_default();
+    r.framing = studio::clear_full_body(head, viewer).unwrap_or_default();
     (r.before, r.picked, r.want) = (worn.clone(), worn.clone(), worn);
     r.body = crate::body::read(ped);
     r.body_before = r.body.clone();

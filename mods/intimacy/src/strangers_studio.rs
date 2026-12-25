@@ -56,6 +56,9 @@ impl Default for Framing {
 }
 
 impl Framing {
+    /// How every photo starts: from the hair to the thighs, half from the side.
+    const PHOTO: Framing = Framing { angle: 0.75, dist: 1.6 };
+
     pub fn dist(&self) -> f32 {
         self.dist
     }
@@ -230,7 +233,7 @@ pub fn request(name: &'static str, model_key: u64, far: bool, now: u64) {
         player: (0, 0),
         viewer: Vec3::default(),
         held: false,
-        framing: Framing { angle: 0.75, dist: FULL_BODY_DIST },
+        framing: Framing::PHOTO,
         last_tick: now,
         last_input: now,
         armed: false,
@@ -484,10 +487,19 @@ pub fn camera() -> Option<(Vec3, Vec3, f32)> {
     Some((pos, at, FOV))
 }
 
-/// First framing with nothing in the way, whole body if there is room for it.
+/// How a photo starts, or the next best with nothing in the way.
 pub fn clear_framing(head: Vec3, viewer: Vec3) -> Option<Framing> {
-    for dist in [FULL_BODY_DIST, 2.4, 1.6] {
-        for angle in [0.75, -0.75, 1.2, -1.2, 0.45, -0.45] {
+    clear(head, viewer, &[Framing::PHOTO.dist, 1.2])
+}
+
+/// All of her, or as much as there is room for.
+pub fn clear_full_body(head: Vec3, viewer: Vec3) -> Option<Framing> {
+    clear(head, viewer, &[FULL_BODY_DIST, 2.4, 1.6])
+}
+
+fn clear(head: Vec3, viewer: Vec3, dists: &[f32]) -> Option<Framing> {
+    for &dist in dists {
+        for angle in [Framing::PHOTO.angle, -0.75, 1.2, -1.2, 0.45, -0.45] {
             let f = Framing { angle, dist };
             if frame(head, viewer, f).is_some_and(|(pos, at)| {
                 rva::probe_world_ray(at, pos, rva::WORLD_PROBE_FLAGS_MAP_AND_PROPS).is_none()
@@ -601,7 +613,17 @@ mod tests {
     }
 
     #[test]
-    fn default_framing_shows_her_from_head_to_feet() {
+    fn photos_start_from_the_hair_to_the_thighs() {
+        let head = Vec3::new(0.0, 0.0, 1.62);
+        let (pos, at) = frame(head, Vec3::new(0.0, 1.5, 1.8), Framing::PHOTO).unwrap();
+        let half = pos.dist(at) * (0.5 * FOV.to_radians()).tan() * 0.8;
+        assert!(at.z + half > 1.62 + 0.15, "hair in frame");
+        assert!((0.6..0.95).contains(&(at.z - half)), "ends at the thighs: {}", at.z - half);
+        assert!((DIST.0..DIST.1).contains(&Framing::PHOTO.dist));
+    }
+
+    #[test]
+    fn far_framing_shows_her_from_head_to_feet() {
         let head = Vec3::new(0.0, 0.0, 1.62);
         let (pos, at) = frame(head, Vec3::new(0.0, 1.5, 1.8), Framing { angle: 0.75, dist: FULL_BODY_DIST }).unwrap();
         // The picture is the middle 80% of the screen's height.
