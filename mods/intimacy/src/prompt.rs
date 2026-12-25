@@ -88,6 +88,12 @@ const CAR_SECONDARY_B_HASHES: &[(&str, u32)] = &[
     ("INPUT_FRONTEND_B", 0xECE6_C475),
 ];
 
+/// R3 on the controller.
+const STRANGER_R3_HASHES: &[(&str, u32)] = &[
+    ("INPUT_FRONTEND_RS", 0x7DA4_8D2A),
+    ("INPUT_LOOK_BEHIND", 0x9959_A6F0),
+];
+
 const PROMPT_ID_SPEND_TIME: u64 = 0x0000_0000_BEBE_5201;
 const PROMPT_ID_SEND_HOME: u64 = 0x0000_0000_BEBE_5202;
 const PROMPT_ID_PHONE_BOOK: u64 = 0x0000_0000_BEBE_5203;
@@ -98,6 +104,7 @@ const PROMPT_ID_ESCORT_PRIMARY: u64 = 0x0000_0000_BEBE_5207;
 const PROMPT_ID_ESCORT_SECONDARY: u64 = 0x0000_0000_BEBE_5208;
 const PROMPT_ID_ESCORT_CANCEL: u64 = 0x0000_0000_BEBE_5209;
 const PROMPT_ID_FLIRT: u64 = 0x0000_0000_BEBE_520A;
+const PROMPT_ID_STRANGER: u64 = 0x0000_0000_BEBE_520B;
 
 const UIPROMPT_SIZE: usize = 0xD00;
 /// `CUiPrompt::m_controls` (`ControlEntry[4]` at `+0x30..+0x3F`, `count: i32` at `+0x40`),
@@ -193,7 +200,7 @@ struct PromptSlot {
 struct PromptManager {
     init_attempted: bool,
     prologues_ok: bool,
-    slots: [PromptSlot; 10],
+    slots: [PromptSlot; 11],
 }
 
 impl PromptManager {
@@ -202,6 +209,17 @@ impl PromptManager {
             init_attempted: false,
             prologues_ok: false,
             slots: [
+                PromptSlot {
+                    ptr: 0,
+                    visible: false,
+                    prev_pressed: false,
+                    armed_release: false,
+                    last_text: String::new(),
+                    last_pad_bind: None,
+                    shared_control: false,
+                    ctrl_count: 1,
+                    pad_matched: true,
+                },
                 PromptSlot {
                     ptr: 0,
                     visible: false,
@@ -558,6 +576,14 @@ fn ensure_initialized(mgr: &mut PromptManager, base: usize) -> bool {
             PRIMARY_Y_HASHES,
             "Flirt",
             None,
+        );
+        mgr.slots[10].ptr = create_and_register_slot(
+            base,
+            sys,
+            PROMPT_ID_STRANGER,
+            STRANGER_R3_HASHES,
+            "Options",
+            Some(3),
         );
     }
 
@@ -1102,6 +1128,22 @@ pub fn set_flirt_prompt(label: Option<&str>) {
         return;
     }
     apply_slot(base, &mut mgr.slots[9], label);
+}
+
+/// Shows or hides the prompt for the menu of a saved stranger (`slot[10]`). The press itself is read from the
+/// controller and keyboard. Must be called on the script thread under `RVA_NATIVES_LOCK`.
+pub fn set_stranger_prompt(label: Option<&str>) {
+    let base = BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return;
+    }
+    let Ok(mut mgr) = PROMPTS.try_lock() else {
+        return;
+    };
+    let ready = if label.is_some() { ensure_initialized(&mut mgr, base) } else { mgr.init_attempted };
+    if ready {
+        apply_slot(base, &mut mgr.slots[10], label);
+    }
 }
 
 /// Polls the game's native `CStandardPromptMode` for Jason's Club / Street Flirt prompt (`slot[9]`).

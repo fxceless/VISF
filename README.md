@@ -174,15 +174,22 @@ Thanks to [mxft](https://github.com/mxft) for [#124](https://github.com/fxceless
 
 Strangers is included in the normal mod DLL for stock VODKA and LARP. It needs no separate setup or texture patch. In **Mod Settings → Intimacy**, turn on **Intimacy Framework** and **Strangers (Phone App)**. Strangers is off by default. Leave **Club & Street Flirting** on to meet new contacts.
 
-Jason and Lucia each have their own list, and both can flirt with women. After a successful flirt, open Strangers on the phone. Like a card to message the contact through WhatUp! and invite her back in her saved look. Move through the cards with **Up / Down**, the left stick or the mouse wheel.
+Jason and Lucia each have their own list, and both can flirt with women. After a successful flirt, open Strangers on the phone. Like a card to message the contact through WhatUp! and invite her back in her saved look. Whoever you called or met last comes first. Move through the cards with **Up / Down**, the left stick or the mouse wheel.
 
 | On a card | Keyboard | Controller |
 | --- | --- | --- |
-| Remove (press twice) | `Delete` | `Y` |
 | Take a new photo | `R` | `X` |
 | Change outfit & body | `O` | `R3` |
-| Send to the other phone (press twice) | `G` | `LB` |
-| Copy to the other phone (press twice) | `C` | `RB` |
+| Rename | `N` | `L3` |
+| Send to the other phone | `G` | `LB` |
+| Copy to the other phone | `C` | `RB` |
+| Remove | `Delete` | `Y` |
+
+**Options without the phone.** While she is with you, look at her from close by, or focus on her with **LT** (right mouse button) from a little further away. A prompt offers her **Options**: **R3** (`O`) opens a small menu with everything from the table.
+
+Sending and copying ask first. Removing shows a red warning, and its button only works after three seconds. A new name has up to 14 letters, digits, spaces, `-`, `'` or `.`; type it on the keyboard or pick the letters with the controller.
+
+**New photo.** Meet up with her with the phone away. The right stick (`A` / `D`, `W` / `S`) moves the camera, **A** (`Enter`) takes the picture, **B** (`Backspace`) cancels. **LT** (`T`) opens the poses, emotes and dances; there **X** (`F`) takes the picture. **RT** (`L`) switches a lamp in front of her: off, low, medium, high. It works in the changing room too.
 
 **Changing room.** Choose *Change outfit & body* and meet up with her. Once she is with you and the phone is away, a screen laid out like the game's own wardrobe opens. Its sections, their names and their order are read from the game's wardrobe list; pieces that list leaves out follow under *More …*, then hair, make-up and tattoos, and sliders for her body. **Left / Right** goes through the colours, **LB / RB** (`Q` / `E`) to the next garment, **Up / Down** changes the **Wear Style** (hood up, open, sleeves rolled), **Y** (`R`) hides or shows the shirt under it, **A** (`Enter`) wears it or takes it off, **B** (`Backspace`) goes back. Leaving keeps the look, and she wears it every time she comes over. **X** (`F`) on the first page leaves with what she came in with. She stands still the whole time: **LT** (`T`) opens a list of poses, emotes and dances, where **A** picks one and **Y** (`R`) switches between frozen and moving.
 

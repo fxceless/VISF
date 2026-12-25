@@ -1418,17 +1418,6 @@ static LUCIA_MODE: AtomicBool = AtomicBool::new(false);
 /// The app was last opened from the Strangers tile: cards and chats come from the saved strangers.
 static STRANGERS_MODE: AtomicBool = AtomicBool::new(false);
 static STRANGERS_TILE_FOCUSED: AtomicBool = AtomicBool::new(false);
-/// Card and action of the first of two presses.
-static ARMED_CARD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
-static ARMED_MS: AtomicU64 = AtomicU64::new(0);
-
-/// What a card button does after a second press.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CardAction {
-    Remove,
-    Send,
-    Copy,
-}
 
 #[inline]
 pub fn is_lucia_mode() -> bool {
@@ -2041,44 +2030,29 @@ pub fn is_strangers_deck_open() -> bool {
 }
 
 /// Over an open card: who she is and what every button does. The card itself cuts long text off.
-pub fn show_card_bar(now_ms: u64) {
-    use crate::fitting_panel::show;
+pub fn show_card_bar() {
     let list = active_profiles();
     let idx = ACTIVE_PROFILE_IDX.load(Ordering::Acquire).clamp(0, (list.len() - 1) as i32) as usize;
     let line = crate::strangers::slot_of_tex(list[idx].portrait_tex_id).and_then(crate::strangers::card_line);
     let Some(line) = line else { return hide_card_bar() };
-    let armed = ARMED_MS.load(Ordering::Acquire);
-    let card = ARMED_CARD.load(Ordering::Acquire);
-    let asked = (armed != 0 && now_ms.saturating_sub(armed) <= 4_000 && card / 4 == idx).then_some(card % 4);
     let count = format!("{} of {}", list.len() - idx, list.len());
     CARD_BAR.store(true, Ordering::Release);
-    show(card_bar(list[idx].display_name, &count, &line, asked, !crate::is_kbm_input_active()));
+    crate::fitting_panel::show(card_bar(&count, &line, !crate::is_kbm_input_active()));
 }
 
 use crate::fitting_panel::{Prompt, View};
-fn card_bar(name: &str, count: &str, line: &str, asked: Option<usize>, pad: bool) -> View {
+fn card_bar(count: &str, line: &str, pad: bool) -> View {
     let to = if is_lucia_mode() { "JASON" } else { "LUCIA" };
-    let prompt = |text: String, pad, key| Prompt { text, pad, key };
-    let mut prompts = vec![
-        prompt("REMOVE".into(), "Y", "DEL"),
-        prompt(format!("SEND TO {to}"), "LB", "G"),
-        prompt(format!("COPY TO {to}"), "RB", "C"),
+    let prompt = |text: &str, pad, key| Prompt { text: text.into(), pad, key };
+    let prompts = vec![
+        prompt("NEW PHOTO", "X", "R"),
+        prompt("OUTFIT & BODY", "R3", "O"),
+        prompt("RENAME", "L3", "N"),
+        prompt(&format!("SEND TO {to}"), "LB", "G"),
+        prompt(&format!("COPY TO {to}"), "RB", "C"),
+        prompt("REMOVE", "Y", "DEL"),
     ];
-    let card = if let Some(a) = asked {
-        prompts = vec![prompts.swap_remove(a)];
-        let what = match a {
-            0 => format!("Remove {name}?"),
-            1 => format!("Send {name} away? This phone won't have {name} any more."),
-            _ => format!("Copy {name}? {name} stays on this phone too."),
-        };
-        prompts[0].text = format!("PRESS AGAIN: {}", prompts[0].text);
-        format!("{what} Wait 4 seconds to cancel.")
-    } else {
-        prompts.insert(0, prompt("OUTFIT & BODY".into(), "R3", "O"));
-        prompts.insert(0, prompt("NEW PHOTO".into(), "X", "R"));
-        format!("{count}  \u{b7}  {line}")
-    };
-    View { card, prompts, pad, ..View::default() }
+    View { card: format!("{count}  \u{b7}  {line}"), prompts, pad, ..View::default() }
 }
 
 static CARD_BAR: AtomicBool = AtomicBool::new(false);
@@ -2089,57 +2063,32 @@ pub fn hide_card_bar() {
     }
 }
 
-/// X / R on a stranger's card: take a new photo of her.
-pub fn on_new_photo_pressed(now_ms: u64) {
+/// A button on a stranger's card.
+pub fn on_card_action(action: crate::person_menu::Action, now_ms: u64) {
     let list = active_profiles();
     let idx = ACTIVE_PROFILE_IDX.load(Ordering::Acquire).clamp(0, (list.len() - 1) as i32) as usize;
-    if list[idx].model_key != 0 {
-        crate::strangers_studio::request(list[idx].display_name, list[idx].model_key, now_ms);
+    if let Some(c) = crate::strangers::contact(list[idx].display_name, list[idx].model_key) {
+        crate::person_menu::choose(c, action, now_ms);
     }
 }
 
-/// R3 / O on a stranger's card: change her outfit and body.
-pub fn on_outfit_pressed(now_ms: u64) {
+/// Whose card is on the phone, for [`show_card_again`].
+pub fn shown_card() -> Option<u64> {
+    if !is_open() || !STRANGERS_MODE.load(Ordering::Acquire) {
+        return None;
+    }
     let list = active_profiles();
     let idx = ACTIVE_PROFILE_IDX.load(Ordering::Acquire).clamp(0, (list.len() - 1) as i32) as usize;
-    if list[idx].model_key != 0 {
-        crate::fitting::request(list[idx].display_name, list[idx].model_key, now_ms);
-    }
+    Some(list[idx].portrait_tex_id)
 }
 
-/// Remove, send or copy on a stranger's card: the first press asks, the second one does it.
-pub fn on_card_action(action: CardAction, now_ms: u64) {
+/// The list changed: stays on the same person, or where she was if she is gone.
+pub fn show_card_again(tex: Option<u64>) {
+    let Some(tex) = tex.filter(|_| is_open()) else { return };
     let list = active_profiles();
-    let idx = ACTIVE_PROFILE_IDX.load(Ordering::Acquire).clamp(0, (list.len() - 1) as i32) as usize;
-    if list[idx].model_key == 0 {
-        return;
-    }
-    // Second press of the same button within 4 s on the same card does it; then it starts over, so
-    // one confirmation never touches more than one person.
-    let card = idx * 4 + action as usize;
-    let armed = ARMED_MS.swap(now_ms, Ordering::AcqRel);
-    let armed_card = ARMED_CARD.swap(card, Ordering::AcqRel);
-    if armed == 0 || now_ms.saturating_sub(armed) > 4_000 || armed_card != card || now_ms.saturating_sub(armed) < 250 {
-        if armed != 0 && now_ms.saturating_sub(armed) < 250 && armed_card == card {
-            ARMED_MS.store(armed, Ordering::Release); // key repeat: ignore
-            return;
-        }
-        let (name, to) = (list[idx].display_name, if is_lucia_mode() { "Jason" } else { "Lucia" });
-        let text = match action {
-            CardAction::Remove => format!("Remove {name}? Press again."),
-            CardAction::Send => format!("Send {name} to {to}? Press again."),
-            CardAction::Copy => format!("Copy {name} to {to}? Press again."),
-        };
-        crate::undress::request_toast("STRANGERS", &text, 3.5);
-        return;
-    }
-    ARMED_MS.store(0, Ordering::Release);
-    match action {
-        CardAction::Remove => crate::strangers::forget(list[idx].portrait_tex_id),
-        CardAction::Send => crate::strangers::hand_over(list[idx].portrait_tex_id, false),
-        CardAction::Copy => crate::strangers::hand_over(list[idx].portrait_tex_id, true),
-    }
-    load_profile_into_card(idx.min(active_profiles().len() - 1));
+    let idx = ACTIVE_PROFILE_IDX.load(Ordering::Acquire).max(0) as usize;
+    let same = list.iter().position(|p| p.portrait_tex_id == tex);
+    load_profile_into_card(same.unwrap_or(idx.min(list.len() - 1)));
 }
 
 /// Runs safely on the game's script thread under `RVA_NATIVES_LOCK` (`undress.rs::hook_unlock`) to
@@ -2206,7 +2155,6 @@ pub fn register_labels() {
 }
 
 pub(super) fn close_pester_state() {
-    ARMED_MS.store(0, Ordering::Release);
     let was_open = VIEW_STATE.swap(PesterView::Closed as u8, Ordering::AcqRel) != PesterView::Closed as u8;
     PENDING_CARD_NOTIFY.store(false, Ordering::Release);
     PENDING_MATCH_NOTIFY.store(false, Ordering::Release);
@@ -2508,7 +2456,6 @@ fn load_profile_into_card(idx: usize) {
         root.dating.front_profile_tiled_tex_id = p.portrait_tex_id;
         root.dating.rear_profile_tiled_tex_id = rear_tex;
     }
-    ARMED_MS.store(0, Ordering::Release);
     PENDING_CARD_NOTIFY.store(true, Ordering::Release);
 }
 
@@ -2599,6 +2546,10 @@ pub fn handle_cellphone_event(event_hash: u32, hash_param: u32) -> bool {
     }
 
     let view = VIEW_STATE.load(Ordering::Acquire);
+    // A question or a name being typed over the card has the buttons.
+    if view != PesterView::Closed as u8 && crate::person_menu::owns_input() {
+        return true;
+    }
 
     // 1. Home screen focus & launch for our Pester tile (`PESTER_APP_ID`)
     if view == PesterView::Closed as u8 {
@@ -2941,23 +2892,19 @@ mod card_bar_tests {
     const LINE: &str = "Paige, 24  \u{b7}  Met near Vice Beach on 24 Dec 2026  \u{b7}  On both phones  \u{b7}  Own body saved";
 
     #[test]
-    fn every_button_is_named_and_a_question_shows_only_its_own() {
-        let v = card_bar("Paige", "3 of 14", LINE, None, true);
+    fn every_button_is_named() {
+        let v = card_bar("3 of 14", LINE, true);
         let keys: Vec<_> = v.prompts.iter().map(|p| p.pad).collect();
-        assert_eq!(keys, ["X", "R3", "Y", "LB", "RB"]);
-        for (a, pad) in [(CardAction::Remove, "Y"), (CardAction::Send, "LB"), (CardAction::Copy, "RB")] {
-            let v = card_bar("Paige", "3 of 14", LINE, Some(a as usize), true);
-            assert_eq!((v.prompts.len(), v.prompts[0].pad), (1, pad));
-            assert!(v.card.contains("Paige"));
-        }
+        assert_eq!(keys, ["X", "R3", "L3", "LB", "RB", "Y"]);
+        assert!(v.card.contains("Paige") && v.title.is_empty());
     }
 
     #[test]
     #[ignore = "writes pictures to VISF_PANEL_OUT"]
     fn draw_card_bar() {
         let out = std::env::var("VISF_PANEL_OUT").unwrap();
-        for (n, asked, pad) in [(1, None, true), (2, Some(1), true), (3, None, false)] {
-            let v = card_bar("Paige", "3 of 14", LINE, asked, pad);
+        for (n, pad) in [(1, true), (3, false)] {
+            let v = card_bar("3 of 14", LINE, pad);
             crate::fitting_panel::save_bmp(&v, 2560, 1440, &format!("{out}/c{n}.bmp"));
         }
     }

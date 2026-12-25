@@ -795,15 +795,22 @@ pub static ORIG_CONTROL_UPDATE: AtomicUsize = AtomicUsize::new(0);
 /// `CControl::Update()` + VODKA/LARP `native_actions` finish, BEFORE Weapon Wheel, Cellphone,
 /// HUD, Camera, Movement, or `scrThread` read any control input).
 pub extern "win64" fn hook_control_update() {
-    if crate::is_scene_active() || crate::fitting::owns_input() {
+    let (crib, offered) = (crate::bootycall::crib_prompts_visible(), crate::person_menu::is_offered());
+    if crate::person_menu::owns_input() {
+        unsafe { crate::rva::lock_gameplay_controls_for_frame(crate::rva::ControlLockMode::Everything) };
+    } else if crate::is_scene_active() || crate::fitting::owns_input() || crate::strangers_studio::owns_input() {
         unsafe { crate::rva::lock_gameplay_controls_for_frame(crate::rva::ControlLockMode::FullScene) };
-    } else if crate::bootycall::crib_prompts_visible() {
+    } else if crib || offered {
         let kb = crate::keybinds::current();
-        let (pad_mask, kb_mods) = if crate::is_kbm_input_active() {
-            (0, kb.crib_used_kb_modifiers())
+        let (mut pad_mask, kb_mods) = if !crib || crate::is_kbm_input_active() {
+            (0, if crib { kb.crib_used_kb_modifiers() } else { crate::keybinds::KbModSet::EMPTY })
         } else {
             (kb.crib_used_pad_modifiers(), crate::keybinds::KbModSet::EMPTY)
         };
+        if offered && !crate::is_kbm_input_active() {
+            // R3 opens her menu instead of looking behind.
+            pad_mask |= crate::gamepad::BTN_RTHUMB;
+        }
         if pad_mask != 0 || !kb_mods.is_empty() {
             unsafe {
                 crate::rva::lock_gameplay_controls_for_frame(

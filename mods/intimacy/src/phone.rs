@@ -701,6 +701,17 @@ pub fn take_companion_invite_accepted() -> Option<crate::bootycall::CompanionSpe
     (!siren::is_guest(&spec) || siren::owns_player()).then_some(spec)
 }
 
+/// A saved stranger got another name while her reply was still coming.
+pub(crate) fn renamed(old: &str, new: &'static str, model_key: u64) {
+    if let Ok(mut queue) = INVITES.lock() {
+        for (_, _, spec) in &mut queue.0 {
+            if spec.model_key == model_key && spec.display_name == old {
+                spec.display_name = new;
+            }
+        }
+    }
+}
+
 pub(crate) fn clear_accepted_invites() {
     if let Ok(mut queue) = INVITES.lock() {
         queue.0.clear();
@@ -3645,6 +3656,9 @@ pub fn tick() {
                     partner.display_name,
                     partner.companion_spec.rate_usd
                 );
+                if (STRANGERS_CHAT_OFFSET..STORY_MALE_CHAT_OFFSET).contains(&escort_idx) {
+                    crate::strangers::contacted((escort_idx - STRANGERS_CHAT_OFFSET) as usize);
+                }
             } else {
                 unsafe {
                     let root = &mut *ROOT_DATA.get();

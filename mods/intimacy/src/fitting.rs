@@ -11,7 +11,7 @@ use crate::math::Vec3;
 use crate::pose;
 use crate::rva::{self, entity_handle, is_ped_live};
 use crate::strangers::{self, BODY_RANGE, Body};
-use crate::strangers_studio::{self as studio, Framing};
+use crate::strangers_studio::{self as studio, Framing, Input};
 use crate::undress::{self, Piece};
 use crate::wardrobe_live;
 use crate::wardrobe_table::{BODY, KINDS, PIECES};
@@ -27,8 +27,6 @@ const RELEASE: u8 = 3;
 const WAIT_LIMIT_MS: u64 = 20 * 60_000;
 /// A row has to stay chosen this long before she tries it on.
 const TRY_DELAY_MS: u64 = 280;
-const REPEAT_FIRST_MS: u64 = 380;
-const REPEAT_MS: u64 = 90;
 const BODY_STEP: f32 = 0.05;
 
 /// What a kind covers, so a dress replaces top and trousers and the other way round.
@@ -165,7 +163,7 @@ struct Room {
     body: Body,
     note: String,
     save: bool,
-    repeat: [u64; 4],
+    repeat: studio::Repeat,
     /// The pose menu is open: its tab and line.
     posing: Option<pose::At>,
     man: bool,
@@ -175,26 +173,6 @@ struct Room {
 
 static PHASE: AtomicU8 = AtomicU8::new(IDLE);
 static ROOM: Mutex<Option<Room>> = Mutex::new(None);
-
-#[derive(Default, Clone, Copy)]
-pub struct Input {
-    pub turn: f32,
-    pub zoom: f32,
-    /// Held: up, down, left, right.
-    pub dir: [bool; 4],
-    /// Pressed this frame.
-    pub prev_tab: bool,
-    pub next_tab: bool,
-    pub pick: bool,
-    /// Show or hide the shirt under it.
-    pub layer: bool,
-    /// Open or close the pose menu.
-    pub pose: bool,
-    /// Out of the list; from the first page: leave with what she has on.
-    pub back: bool,
-    /// Leave with what she came in with.
-    pub undo: bool,
-}
 
 fn phase() -> u8 {
     PHASE.load(Ordering::Acquire)
@@ -230,9 +208,21 @@ pub fn request(name: &'static str, model_key: u64, now: u64) {
     PHASE.store(WAITING, Ordering::Release);
     drop(room);
     if studio::with_player(name, model_key).is_some() {
+        if !rva::is_cellphone_active() {
+            return; // it opens right away
+        }
         toast(&format!("Put your phone away to change {name}'s outfit and body."));
     } else {
         toast(&format!("Message {name} to meet up. The changing room opens when she's with you."));
+    }
+}
+
+/// She goes by another name from now on.
+pub fn renamed(old: &str, new: &'static str, model_key: u64) {
+    if let Ok(mut room) = ROOM.lock()
+        && let Some(r) = room.as_mut().filter(|r| r.name == old && r.model_key == model_key)
+    {
+        r.name = new;
     }
 }
 
@@ -270,7 +260,7 @@ impl Room {
             body: Vec::new(),
             note: String::new(),
             save: false,
-            repeat: [0; 4],
+            repeat: studio::Repeat::default(),
             posing: None,
             man: false,
             anchor: None,
@@ -567,67 +557,18 @@ impl Room {
         !self.flip && self.shown().is_some_and(|i| self.has_on(i) == Some(self.style_of(i)))
     }
 
-    /// The pose menu has the buttons while it is open.
-    fn pose_step(&mut self, dir: usize) {
-        if let Some((tab, line)) = self.posing.as_mut()
-            && dir < 2
-        {
-            let n = pose::lists(self.man)[*tab].len();
-            *line = if dir == 1 { (*line + 1) % n } else { (*line + n - 1) % n };
-        }
-    }
-
-    fn pose_input(&mut self, input: &Input) {
-        let Some((tab, line)) = self.posing.as_mut() else { return };
-        if input.prev_tab || input.next_tab {
-            let n = pose::TITLES.len();
-            (*tab, *line) = ((*tab + if input.next_tab { 1 } else { n - 1 }) % n, 0);
-        }
-        if input.pick {
-            pose::choose((*tab, *line));
-        }
-        if input.layer {
-            pose::toggle_still();
-        }
-        if input.back {
-            self.posing = None;
-        }
-    }
-
-    fn pose_view(&self, (tab, line): pose::At, now: pose::Choice) -> View {
-        let prompt = |text: &str, pad, key| Prompt { text: text.into(), pad, key };
-        View {
-            title: "POSE & EMOTE".into(),
-            beside: self.name.to_uppercase(),
-            tabs: pose::TITLES.to_vec(),
-            tab,
-            row: line,
-            rows: pose::lists(self.man)[tab]
-                .iter()
-                .enumerate()
-                .map(|(i, c)| Row {
-                    name: c.name.into(),
-                    on: now.base == (tab, i) || now.emote == Some((tab, i)),
-                    slider: None,
-                })
-                .collect(),
-            note: self.note.clone(),
-            prompts: vec![
-                prompt(if now.still { "UNFREEZE" } else { "FREEZE" }, "Y", "R"),
-                prompt("SELECT", "A", "ENTER"),
-                prompt("BACK", "B", "BKSP"),
-            ],
-            ..View::default()
-        }
-    }
-
     fn view(&self) -> View {
         let pad = !crate::is_kbm_input_active();
         if let Some(at) = self.posing {
-            return View { pad, ..self.pose_view(at, pose::choice()) };
+            let mut v = pose::menu_view(at, self.man, self.name, pose::choice());
+            v.prompts.insert(0, studio::light_prompt());
+            return View { pad, note: self.note.clone(), ..v };
         }
         let mut v = self.page();
         v.pad = pad;
+        if self.path.is_empty() {
+            v.prompts.insert(0, studio::light_prompt());
+        }
         v.prompts.insert(0, Prompt { text: "POSE".into(), pad: "LT", key: "T" });
         v
     }
@@ -735,7 +676,7 @@ fn close(text: &str) {
 }
 
 /// Every frame, before the other button handling.
-pub fn tick(now: u64, scene_active: bool, input: Input) {
+pub fn tick(now: u64, scene_active: bool, input: &Input) {
     match phase() {
         OPEN => {}
         WAITING => {
@@ -771,24 +712,20 @@ pub fn tick(now: u64, scene_active: bool, input: Input) {
     let dt = (now.saturating_sub(r.last_tick) as f32 / 1000.0).min(0.1);
     r.last_tick = now;
     r.framing = studio::turned(r.framing, input.turn, input.zoom, dt);
-    for (d, &held) in input.dir.iter().enumerate() {
-        if !held {
-            r.repeat[d] = 0;
-        } else if r.repeat[d] == 0 || now >= r.repeat[d] {
-            r.repeat[d] = now + if r.repeat[d] == 0 { REPEAT_FIRST_MS } else { REPEAT_MS };
-            if r.posing.is_some() { r.pose_step(d) } else { r.step(d, now) }
-        }
+    let steps = r.repeat.steps(input.dir, now);
+    for d in (0..4).filter(|&d| steps[d]) {
+        if r.posing.is_some() { pose::menu_step(&mut r.posing, r.man, d) } else { r.step(d, now) }
+    }
+    if input.light {
+        studio::next_light();
     }
     let to = studio::heads(r.ped.0, r.player.0).map(|h| h.0);
-    r.anchor = match (r.anchor, to) {
-        (Some(a), Some(h)) if a.dist(h) < 1.5 => Some(a.add(h.sub(a).scale((dt * 2.0).min(1.0)))),
-        (_, h) => h,
-    };
+    r.anchor = studio::follow(r.anchor, to, dt);
     if input.pose {
         r.posing = if r.posing.is_some() { None } else { Some(pose::choice().base) };
     }
     if r.posing.is_some() {
-        r.pose_input(&input);
+        pose::menu_input(&mut r.posing, input);
         fitting_panel::show(r.view());
         return;
     }
@@ -891,7 +828,7 @@ fn put(ped: usize, off: &[Piece], on: &[Piece]) -> Result<(), u8> {
 }
 
 fn begin(now: u64) {
-    if studio::owns_input() || !studio::calm(crate::SCENE_ACTIVE.load(Ordering::Acquire)) {
+    if studio::owns_input() || crate::person_menu::owns_input() || !studio::calm(crate::SCENE_ACTIVE.load(Ordering::Acquire)) {
         return;
     }
     let Ok(mut guard) = ROOM.lock() else { return };
@@ -965,6 +902,9 @@ fn dress(now: u64) {
         return;
     }
     let ped = r.ped.0;
+    if studio::same(r.player) {
+        studio::light_locked(ped, r.player.0, r.framing, r.anchor);
+    }
     if !r.held && now.saturating_sub(r.since) > studio::TURN_MS {
         pose::hold_locked(ped);
         r.held = true;
@@ -1244,17 +1184,8 @@ mod tests {
         let (path, shown) = (r.path.clone(), r.shown());
         assert!(r.view().prompts.iter().any(|p| (p.pad, p.key) == ("LT", "T")));
         r.posing = Some((0, 0));
-        r.pose_step(0);
-        assert_eq!(r.posing, Some((0, pose::lists(false)[0].len() - 1)));
-        r.pose_step(2);
-        r.pose_input(&Input { next_tab: true, ..Input::default() });
-        r.pose_step(1);
-        assert_eq!(r.posing, Some((pose::EMOTES, 1)));
-        let now = pose::Choice { base: (0, 2), emote: Some((pose::EMOTES, 1)), still: true };
-        let v = r.pose_view((pose::EMOTES, 1), now);
-        assert_eq!(v.rows.iter().filter(|x| x.on).count(), 1);
-        assert!(v.rows[1].on);
-        r.pose_input(&Input { back: true, ..Input::default() });
+        assert_eq!(r.view().title, "POSE & EMOTE");
+        pose::menu_input(&mut r.posing, &Input { back: true, ..Input::default() });
         assert_eq!((r.posing, &r.path, r.shown()), (None, &path, shown));
     }
 
@@ -1291,7 +1222,7 @@ mod tests {
         r.pick(0);
         r.line = 2;
         fitting_panel::save_bmp(&r.view(), 2560, 1440, &format!("{out}/p3.bmp"));
-        let v = r.pose_view((0, 5), pose::Choice { base: (0, 3), emote: None, still: true });
+        let v = pose::menu_view((0, 5), false, r.name, pose::Choice { base: (0, 3), emote: None, still: true });
         fitting_panel::save_bmp(&View { pad: true, ..v }, 2560, 1440, &format!("{out}/p4.bmp"));
     }
 }

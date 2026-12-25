@@ -42,6 +42,7 @@ mod math;
 mod mouse;
 mod native_ui;
 mod pack;
+mod person_menu;
 mod pester;
 mod phone;
 mod prompt;
@@ -477,6 +478,18 @@ impl KeyLatch {
     fn action_held(&self, b: &keybinds::Bindings, a: keybinds::Action) -> bool {
         let kp = b.get(a);
         self.chord_held(kp.0) || self.chord_held(kp.1)
+    }
+
+    /// Letters, digits and the marks a name can have that were pressed this frame.
+    fn typed(&self) -> String {
+        const MARKS: [(u8, char); 4] = [(0x20, ' '), (0xBD, '-'), (0xDE, '\''), (0xBE, '.')];
+        (b'A'..=b'Z')
+            .chain(b'0'..=b'9')
+            .map(|vk| (vk, vk as char))
+            .chain(MARKS)
+            .filter(|&(vk, _)| self.pressed(vk as i32))
+            .map(|(_, c)| c)
+            .collect()
     }
 
     /// True if any physical keyboard key, mouse button (`LMB..Mouse5`), or scroll wheel is active.
@@ -1551,42 +1564,6 @@ fn tick_frame() {
         || pole_cam_orbit;
     mouse::set_capture(want_mouse);
 
-    if foreground && !active && !game_paused && pester::is_strangers_deck_open() {
-        use pester::CardAction::{Copy, Remove, Send};
-        for (button, key, action) in [
-            (gamepad::BTN_Y, 0x2E, Remove),
-            (gamepad::BTN_LB, b'G' as i32, Send),
-            (gamepad::BTN_RB, b'C' as i32, Copy),
-        ] {
-            if pad.pressed(button) || keys.pressed(key) {
-                pester::on_card_action(action, now);
-            }
-        }
-        if pad.pressed(gamepad::BTN_X) || keys.pressed(b'R' as i32) {
-            pester::on_new_photo_pressed(now);
-        }
-        if pad.pressed(gamepad::BTN_RTHUMB) || keys.pressed(b'O' as i32) {
-            pester::on_outfit_pressed(now);
-        }
-        pester::show_card_bar(now);
-    } else {
-        pester::hide_card_bar();
-    }
-    let (rx, ry) = pad.right_stick();
-    let axis = |plus: u8, minus: u8| keys.held(plus as i32) as i8 as f32 - keys.held(minus as i32) as i8 as f32;
-    strangers_studio::tick(
-        now,
-        active,
-        strangers_studio::Input {
-            turn: rx + axis(b'D', b'A'),
-            zoom: ry + axis(b'W', b'S'),
-            take: pad.held(gamepad::BTN_A) || keys.held(VK_RETURN as i32),
-        },
-    );
-    // Both stand still for the picture: no other prompt or shortcut gets these buttons.
-    if strangers_studio::owns_input() {
-        return;
-    }
     let (lx, ly) = pad.left_stick();
     let arrow = |button: u32, key: i32, stick: bool| pad.held(button) || keys.held(key) || stick;
     let dir = [
@@ -1596,26 +1573,78 @@ fn tick_frame() {
         arrow(gamepad::BTN_DPAD_RIGHT, 0x27, lx > 0.6),
     ];
     let hit = |button: u32, key: i32| foreground && (pad.pressed(button) || keys.pressed(key));
-    fitting::tick(
-        now,
-        active,
-        fitting::Input {
-            turn: rx + axis(b'D', b'A'),
-            zoom: ry + axis(b'W', b'S'),
+
+    // A box about one of the saved strangers has every button and key.
+    if person_menu::owns_input() {
+        let boxed = person_menu::Buttons {
             dir,
-            prev_tab: hit(gamepad::BTN_LB, b'Q' as i32),
-            next_tab: hit(gamepad::BTN_RB, b'E' as i32),
-            pick: hit(gamepad::BTN_A, VK_RETURN as i32),
-            undo: hit(gamepad::BTN_X, b'F' as i32),
-            layer: hit(gamepad::BTN_Y, b'R' as i32),
-            pose: hit(gamepad::BTN_LT, b'T' as i32),
-            back: hit(gamepad::BTN_B, 0x08),
-        },
-    );
+            a: foreground && pad.pressed(gamepad::BTN_A),
+            b: foreground && pad.pressed(gamepad::BTN_B),
+            y: foreground && pad.pressed(gamepad::BTN_Y),
+            enter: keys.pressed(VK_RETURN as i32),
+            escape: keys.pressed(0x1B),
+            delete: keys.pressed(0x2E),
+            backspace: keys.pressed(0x08),
+            erase: pad.held(gamepad::BTN_X) || keys.held(0x08),
+            typed: keys.typed(),
+            shift: keys.held(0x10),
+        };
+        person_menu::tick(now, active, &boxed, !kb_any && !pad.any_button_held(), !is_kbm_input_active());
+        return;
+    }
+    person_menu::set_focus(pad.held(gamepad::BTN_LT) || keys.held(0x02));
+    if hit(gamepad::BTN_RTHUMB, b'O' as i32) && person_menu::is_offered() {
+        person_menu::on_prompt_pressed(now);
+        return;
+    }
+
+    let deck_open = foreground && !active && !game_paused && pester::is_strangers_deck_open();
+    if deck_open {
+        use person_menu::Action::{Copy, Outfit, Photo, Remove, Rename, Send};
+        for (button, key, action) in [
+            (gamepad::BTN_X, b'R', Photo),
+            (gamepad::BTN_RTHUMB, b'O', Outfit),
+            (gamepad::BTN_LTHUMB, b'N', Rename),
+            (gamepad::BTN_LB, b'G', Send),
+            (gamepad::BTN_RB, b'C', Copy),
+            (gamepad::BTN_Y, 0x2E, Remove),
+        ] {
+            if hit(button, key as i32) {
+                pester::on_card_action(action, now);
+                break;
+            }
+        }
+        pester::show_card_bar();
+    } else {
+        pester::hide_card_bar();
+    }
+
+    let (rx, ry) = pad.right_stick();
+    let axis = |plus: u8, minus: u8| keys.held(plus as i32) as i8 as f32 - keys.held(minus as i32) as i8 as f32;
+    let input = strangers_studio::Input {
+        turn: rx + axis(b'D', b'A'),
+        zoom: ry + axis(b'W', b'S'),
+        dir,
+        take: pad.held(gamepad::BTN_A) || keys.held(VK_RETURN as i32),
+        prev_tab: hit(gamepad::BTN_LB, b'Q' as i32),
+        next_tab: hit(gamepad::BTN_RB, b'E' as i32),
+        pick: hit(gamepad::BTN_A, VK_RETURN as i32),
+        undo: hit(gamepad::BTN_X, b'F' as i32),
+        layer: hit(gamepad::BTN_Y, b'R' as i32),
+        pose: hit(gamepad::BTN_LT, b'T' as i32),
+        light: hit(gamepad::BTN_RT, b'L' as i32),
+        back: hit(gamepad::BTN_B, 0x08),
+    };
+    strangers_studio::tick(now, active, &input);
+    // Both stand still for the picture: no other prompt or shortcut gets these buttons.
+    if strangers_studio::owns_input() {
+        return;
+    }
+    fitting::tick(now, active, &input);
     if fitting::owns_input() {
         return;
     }
-    if foreground && !active && !game_paused && pester::is_strangers_deck_open() {
+    if deck_open {
         pester::scroll_strangers(
             dir[0],
             dir[1],

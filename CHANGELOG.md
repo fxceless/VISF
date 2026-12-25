@@ -6,7 +6,11 @@
 
 - Lucia has her own **Strangers** list and can flirt with women on the street and in the club. A contact can be sent or copied between Jason's and Lucia's phones.
 - **Change outfit & body** on a card opens a changing room, laid out like the game's own wardrobe, the next time she is with you: the game's sections in its order, **Wear Style**, **Show / Hide T-Shirt**, and sliders for her body. Her look is saved and comes back on every visit.
-- She stands still in the changing room and for a new photo. **Pose** (LT / T) in the changing room opens a list of poses, emotes and dances from the game; Y / R switches between a frozen and a moving pose.
+- **Rename** a contact from her card (L3 / N). **Remove** shows a red warning, and its button waits three seconds.
+- Look at a saved contact who is with you, or focus on her with LT, and press **R3 / O** for a small menu: new photo, outfit and body, rename, send, copy, remove.
+- Whoever you called or met last is the first card in the Strangers app.
+- **Light** (RT / L) puts a lamp in front of her for a photo or in the changing room: off, low, medium, high.
+- She stands still in the changing room and for a new photo. **Pose** (LT / T) opens a list of poses, emotes and dances from the game; Y / R switches between a frozen and a moving pose.
 - Up to 52 contacts (was 31). Cards scroll with Up / Down, the left stick or the mouse wheel. A bar over the card shows who she is and what every button does.
 - Portraits are sharper, wait for the picture to settle, and are brightened when it is dark. Photos taken before stay as they are until you retake them.
 - Flirting, contacts, scenes, clubs and escorts check the person against the game's adult and child models, heads and clothes. Anyone who can't be confirmed as an adult is refused.

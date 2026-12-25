@@ -4,8 +4,10 @@
 //!
 //! The frame tick only chooses here; the script pump talks to the game.
 
+use crate::fitting_panel::{Prompt, Row, View};
 use crate::math::{Vec3, joaat32};
 use crate::rva::{self, ANIM_FLAG_LOOPING, TASK_ID_SCRIPTED_ANIM, entity_handle, is_ped_live};
+use crate::strangers_studio::Input;
 use std::sync::Mutex;
 
 pub struct Clip {
@@ -227,6 +229,66 @@ pub fn toggle_still() {
     }
 }
 
+/// She moves now: an emote, a dance, or a pose that isn't frozen.
+pub fn is_moving() -> bool {
+    choice().rate() != 0.0
+}
+
+// The menu over the changing room and the photo screen. While it is open it has the buttons; each of the
+// two keeps its place in it, `None` when it is closed.
+
+pub fn menu_step(menu: &mut Option<At>, man: bool, dir: usize) {
+    if let Some((tab, line)) = menu
+        && dir < 2
+    {
+        let n = lists(man)[*tab].len();
+        *line = if dir == 1 { (*line + 1) % n } else { (*line + n - 1) % n };
+    }
+}
+
+pub fn menu_input(menu: &mut Option<At>, input: &Input) {
+    let Some((tab, line)) = menu else { return };
+    if input.prev_tab || input.next_tab {
+        let n = TITLES.len();
+        (*tab, *line) = ((*tab + if input.next_tab { 1 } else { n - 1 }) % n, 0);
+    }
+    if input.pick {
+        choose((*tab, *line));
+    }
+    if input.layer {
+        toggle_still();
+    }
+    if input.back {
+        *menu = None;
+    }
+}
+
+pub fn menu_view((tab, line): At, man: bool, name: &str, now: Choice) -> View {
+    let prompt = |text: &str, pad, key| Prompt { text: text.into(), pad, key };
+    View {
+        title: "POSE & EMOTE".into(),
+        beside: name.to_uppercase(),
+        tabs: TITLES.to_vec(),
+        tab,
+        row: line,
+        rows: lists(man)[tab]
+            .iter()
+            .enumerate()
+            .map(|(i, c)| Row {
+                name: c.name.into(),
+                on: now.base == (tab, i) || now.emote == Some((tab, i)),
+                slider: None,
+            })
+            .collect(),
+        prompts: vec![
+            prompt(if now.still { "UNFREEZE" } else { "FREEZE" }, "Y", "R"),
+            prompt("SELECT", "A", "ENTER"),
+            prompt("BACK", "B", "BKSP"),
+        ],
+        ..View::default()
+    }
+}
+
 /// Script thread, under the natives lock: keeps `ped` where it is from now on.
 pub fn hold_locked(ped: usize) {
     let Some(handle) = entity_handle(ped) else { return };
@@ -352,6 +414,23 @@ mod tests {
             }
         }
         assert_eq!(lists(true).len(), TITLES.len());
+    }
+
+    #[test]
+    fn the_menu_goes_round_and_marks_what_is_on() {
+        let mut m = Some((0, 0));
+        menu_step(&mut m, false, 0);
+        assert_eq!(m, Some((0, lists(false)[0].len() - 1)));
+        menu_step(&mut m, false, 2);
+        menu_input(&mut m, &Input { next_tab: true, ..Input::default() });
+        menu_step(&mut m, false, 1);
+        assert_eq!(m, Some((EMOTES, 1)));
+        let now = Choice { base: (0, 2), emote: Some((EMOTES, 1)), still: true };
+        let v = menu_view((EMOTES, 1), false, "Rosie", now);
+        assert_eq!(v.rows.iter().filter(|x| x.on).count(), 1);
+        assert!(v.rows[1].on);
+        menu_input(&mut m, &Input { back: true, ..Input::default() });
+        assert_eq!(m, None);
     }
 
     /// `VISF_TEST_CLIPS`: a list of the game's clips, `{"dictionary", "clip|clip"}` a line.

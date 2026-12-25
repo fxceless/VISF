@@ -561,6 +561,10 @@ pub const RVA_ENTITY_TO_REF16: usize = 0x002A_6520;
 pub const ENTRY_ENTITY_TO_REF16: &[u8] = &[0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x38];
 
 /// `FREEZE_ENTITY_POSITION` inner (`0x143C32630`, called under `RVA_NATIVES_LOCK`).
+/// `DRAW_LIGHT_WITH_RANGE` without its own natives lock: position, colour 0..255, range, intensity.
+pub const RVA_DRAW_LIGHT: usize = 0x03C3_4B80;
+pub const ENTRY_DRAW_LIGHT: &[u8] =
+    &[0x48, 0x83, 0xEC, 0x48, 0xC5, 0xF8, 0x28, 0x11, 0xC5, 0xFA, 0x10, 0x44, 0x24, 0x70];
 pub const RVA_FREEZE_ENTITY: usize = 0x03C3_2630;
 pub const ENTRY_FREEZE_ENTITY: &[u8] = &[0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x30];
 
@@ -2711,6 +2715,38 @@ pub unsafe fn stop_anim_task_locked(ped: usize, dict_hash: u32, clip_hash: u32, 
     true
 }
 
+/// Counts the game's frames.
+pub fn game_frame() -> u32 {
+    let b = base();
+    if b == 0 { 0 } else { unsafe { rd::<u32>(b + RVA_GAME_CLOCK_MAIN + 4) }.unwrap_or(0) }
+}
+
+/// A light that burns for this frame only. Script thread, under the natives lock.
+pub unsafe fn draw_light_locked(pos: Vec3, rgb: [i32; 3], range: f32, intensity: f32) {
+    // Only the lamp is off if this isn't the function it should be, not the whole mod.
+    static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let b = base();
+    if b == 0 || ![pos.x, pos.y, pos.z].iter().all(|v| v.is_finite()) {
+        return;
+    }
+    let ok = OK.get_or_init(|| {
+        let ok = (0..).zip(ENTRY_DRAW_LIGHT).all(|(i, &x)| unsafe { rd::<u8>(b + RVA_DRAW_LIGHT + i) } == Some(x));
+        if !ok {
+            tracing::warn!("intimacy: the game's light function looks different, no extra light");
+        }
+        ok
+    });
+    if !ok {
+        return;
+    }
+    #[repr(align(16))]
+    struct At([f32; 4]);
+    let at = At([pos.x, pos.y, pos.z, 0.0]);
+    let f: unsafe extern "win64" fn(*const At, i32, i32, i32, f32, f32) =
+        unsafe { std::mem::transmute(b + RVA_DRAW_LIGHT) };
+    unsafe { f(&at, rgb[0], rgb[1], rgb[2], range, intensity) };
+}
+
 /// Freezes or unfreezes `ped`'s physics collider (`FREEZE_ENTITY_POSITION` `0x143C32630`).
 pub unsafe fn freeze_entity_locked(ped: usize, freeze: bool) {
     let b = base();
@@ -4845,6 +4881,8 @@ pub fn is_game_paused() -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ControlLockMode {
+    /// As `FullScene`, and Start / Esc too: a menu that uses every button, or a name being typed.
+    Everything,
     /// Active VISF scene: lock ALL 600+ inputs in `g_Control` via `CControlInputMap::DisableAll`
     /// (`0x140008E10`), then immediately re-enable ONLY `INPUT_FRONTEND_PAUSE` (+ alternate) so
     /// Start/Esc always opens Pause Menu. Automatically yields when `is_game_paused()`.
@@ -4876,7 +4914,7 @@ pub unsafe fn lock_gameplay_controls_for_frame(mode: ControlLockMode) {
     let hash_to_input: unsafe extern "win64" fn(usize, *mut [u8; 4], u32) =
         unsafe { std::mem::transmute(b + RVA_CTRL_HASH_TO_INPUT) };
 
-    if mode == ControlLockMode::FullScene {
+    if matches!(mode, ControlLockMode::FullScene | ControlLockMode::Everything) {
         let num_inputs = unsafe { rd::<u32>(map + 0x44) }.unwrap_or(0);
         let disable_all: unsafe extern "win64" fn(usize, *const u32) =
             unsafe { std::mem::transmute(b + RVA_CTRL_DISABLE_ALL) };
@@ -4885,6 +4923,9 @@ pub unsafe fn lock_gameplay_controls_for_frame(mode: ControlLockMode) {
 
         let reason: u32 = CTRL_DISABLE_ALL_REASON;
         unsafe { disable_all(map, &reason) };
+        if mode == ControlLockMode::Everything {
+            return;
+        }
 
         // Keep Pause Menu (Start / Esc) unlocked even while all gameplay/HUD/phone/wheel inputs are locked.
         let mut pause_enabled = 0usize;

@@ -1,6 +1,7 @@
 //! The changing room's screen, laid out like the game's own wardrobe: title and slanted tabs, a thin list
-//! with a fading white bar, colours and "Wearing" at the bottom left, buttons at the bottom right. Drawn
-//! here into two see-through windows over the game's. They never take the focus or a click.
+//! with a fading white bar, colours and "Wearing" at the bottom left, buttons at the bottom right. And a box
+//! for a small menu, a name or a warning. Drawn here into see-through windows over the game's, one for
+//! each of these parts and only while it is used. They never take the focus or a click.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex};
@@ -28,11 +29,33 @@ pub struct Swatch {
 /// As a button: the D-pad, up and down marked (the arrow keys on a keyboard).
 pub const DPAD: &str = "\u{1}";
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Prompt {
     pub text: String,
     pub pad: &'static str,
     pub key: &'static str,
+}
+
+/// The box. What is empty in it takes no room.
+#[derive(Clone, PartialEq, Default, Debug)]
+pub struct Popup {
+    /// A warning: red, in the middle of the screen.
+    pub red: bool,
+    /// At the left edge instead of the middle, so it doesn't cover her.
+    pub side: bool,
+    pub title: String,
+    pub lines: Vec<String>,
+    /// A name so far, and what stands there while it is empty.
+    pub field: Option<(String, String)>,
+    /// Letters to choose from, one line each; a space is the space bar.
+    pub letters: &'static [&'static str],
+    /// The chosen letter: line and place.
+    pub at: (usize, usize),
+    pub rows: Vec<&'static str>,
+    pub row: usize,
+    /// How long the first button still has to wait: seconds left, and how much of the time is over.
+    pub wait: Option<(u64, f32)>,
+    pub buttons: Vec<Prompt>,
 }
 
 #[derive(Clone, PartialEq, Default)]
@@ -58,6 +81,24 @@ pub struct View {
     pub pad: bool,
     /// Only this line and the buttons, at the top of the screen: over a card in the Strangers app.
     pub card: String,
+    pub popup: Option<Popup>,
+}
+
+impl View {
+    /// What one of the windows shows of it, `None` for nothing: the left part, the buttons, the box.
+    fn part(&self, window: usize) -> Option<View> {
+        match window {
+            0 => (!self.title.is_empty())
+                .then(|| View { prompts: Vec::new(), card: String::new(), popup: None, ..self.clone() }),
+            1 => (!self.prompts.is_empty()).then(|| View {
+                prompts: self.prompts.clone(),
+                card: self.card.clone(),
+                pad: self.pad,
+                ..View::default()
+            }),
+            _ => self.popup.as_ref().map(|p| View { popup: Some(p.clone()), pad: self.pad, ..View::default() }),
+        }
+    }
 }
 
 struct Shared {
@@ -94,6 +135,8 @@ const WHITE: Rgb = [0.96, 0.96, 0.97];
 const GREY: Rgb = [0.62, 0.64, 0.69];
 const DARK: Rgb = [0.07, 0.07, 0.10];
 const NIGHT: Rgb = [0.070, 0.066, 0.150];
+const BLOOD: Rgb = [0.150, 0.020, 0.030];
+const RED: Rgb = [0.860, 0.090, 0.110];
 
 const HEAD: windows_sys::core::PCWSTR = windows_sys::w!("Bahnschrift SemiBold Condensed");
 const BODY: windows_sys::core::PCWSTR = windows_sys::w!("Segoe UI");
@@ -184,14 +227,22 @@ impl Canvas {
         });
     }
 
-    /// Dark see-through plate behind the card's bar.
-    fn back(&mut self, x: f32, w: f32) {
-        let (k, h, r) = (self.k, STRIP.1, 14.0);
-        self.paint(x, 0.0, w, h, |px, py| {
+    /// A see-through plate with round corners.
+    #[allow(clippy::too_many_arguments)]
+    fn plate(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgb, a: f32) {
+        let k = self.k;
+        self.paint(x, y, w, h, |px, py| {
             let dx = ((px - x - w / 2.0).abs() - (w / 2.0 - r)).max(0.0);
-            let dy = ((py - h / 2.0).abs() - (h / 2.0 - r)).max(0.0);
-            (NIGHT, 0.82 * ((r - dx.hypot(dy)) * k).clamp(0.0, 1.0))
+            let dy = ((py - y - h / 2.0).abs() - (h / 2.0 - r)).max(0.0);
+            (c, a * ((r - dx.hypot(dy)) * k).clamp(0.0, 1.0))
         });
+    }
+
+    /// Words with their middle at `x`.
+    #[allow(clippy::too_many_arguments)]
+    fn middle(&mut self, s: &str, face: windows_sys::core::PCWSTR, x: f32, y: f32, size: f32, c: Rgb, a: f32) {
+        let w = self.width(s, face, size);
+        self.text(s, face, x - w / 2.0, y, w + 4.0, size, c, a);
     }
 
     fn line(&mut self, a: (f32, f32), b: (f32, f32), thick: f32, c: Rgb) {
@@ -495,7 +546,7 @@ fn draw_strip(v: &View, c: &mut Canvas) {
         let line = c.width(&v.card, BODY, 32.0).min(STRIP.0 - 80.0);
         let buttons: f32 = v.prompts.iter().map(|p| prompt_size(p, v.pad, c)).map(|(k, t)| k + t + 48.0).sum::<f32>() - 34.0;
         let wide = line.max(buttons) + 60.0;
-        c.back((STRIP.0 - wide) / 2.0, wide);
+        c.plate((STRIP.0 - wide) / 2.0, 0.0, wide, STRIP.1, 14.0, NIGHT, 0.82);
         c.text(&v.card, BODY, (STRIP.0 - line) / 2.0, 34.0, line + 8.0, 32.0, WHITE, 1.0);
         x = (STRIP.0 + buttons) / 2.0;
     }
@@ -517,18 +568,125 @@ fn draw_strip(v: &View, c: &mut Canvas) {
     }
 }
 
+const POPUP: (f32, f32) = (1080.0, 740.0);
+const EDGE: f32 = 44.0;
+
+fn draw_popup(p: &Popup, pad: bool, c: &mut Canvas) {
+    let w = if p.side { 560.0 } else { POPUP.0 };
+    let list = p.rows.len() as f32 * 62.0;
+    let letters = p.letters.len() as f32 * 66.0;
+    let field = if p.field.is_some() { 110.0 } else { 0.0 };
+    let h = 104.0 + p.lines.len() as f32 * 46.0 + field + letters + list + 116.0;
+    let x = if p.side { 0.0 } else { (POPUP.0 - w) / 2.0 };
+    let mut y = (POPUP.1 - h) / 2.0;
+    if p.red {
+        c.plate(x, y, w, h, 18.0, RED, 0.95);
+        c.plate(x + 5.0, y + 84.0, w - 10.0, h - 89.0, 14.0, BLOOD, 1.0);
+        c.button("!", x + EDGE - 6.0, y + 43.0);
+    } else {
+        c.plate(x, y, w, h, 18.0, NIGHT, 0.94);
+    }
+    let title = x + EDGE + if p.red { 48.0 } else { 0.0 };
+    c.text(&p.title, HEAD, title, y + 43.0, w - 2.0 * EDGE - 40.0, 48.0, WHITE, 1.0);
+    y += 104.0;
+    for (i, l) in p.lines.iter().enumerate() {
+        c.text(l, BODY, x + EDGE, y + 18.0, w - 2.0 * EDGE, 31.0, if i == 0 { WHITE } else { GREY }, 1.0);
+        y += 46.0;
+    }
+    if let Some((name, empty)) = &p.field {
+        c.plate(x + EDGE, y, w - 2.0 * EDGE, 84.0, 10.0, WHITE, 0.12);
+        let end = c.text(name, HEAD, x + EDGE + 24.0, y + 42.0, 700.0, 52.0, WHITE, 1.0);
+        c.rect(end + 4.0, y + 18.0, 3.0, 48.0, WHITE, 0.9);
+        if name.is_empty() {
+            c.text(empty, HEAD, x + EDGE + 38.0, y + 42.0, 700.0, 52.0, GREY, 0.6);
+        }
+        y += 110.0;
+    }
+    for (row, line) in p.letters.iter().enumerate() {
+        let n = line.chars().count() as f32;
+        let cell = (w - 2.0 * EDGE + 8.0) / n - 8.0;
+        for (i, ch) in line.chars().enumerate() {
+            let cx = x + EDGE + i as f32 * (cell + 8.0);
+            let on = (row, i) == p.at;
+            c.plate(cx, y, cell, 58.0, 8.0, WHITE, if on { 0.97 } else { 0.10 });
+            let (s, size) = if ch == ' ' { ("SPACE".to_owned(), 24.0) } else { (ch.to_string(), 36.0) };
+            c.middle(&s, HEAD, cx + cell / 2.0, y + 29.0, size, if on { DARK } else { WHITE }, 1.0);
+        }
+        y += 66.0;
+    }
+    for (i, name) in p.rows.iter().enumerate() {
+        let on = i == p.row;
+        if on {
+            c.plate(x + EDGE - 16.0, y, w - 2.0 * EDGE + 32.0, 58.0, 8.0, WHITE, 0.97);
+        }
+        c.text(name, BODY, x + EDGE, y + 29.0, w - 2.0 * EDGE, 32.0, if on { DARK } else { WHITE }, 1.0);
+        y += 62.0;
+    }
+    y += 16.0;
+    let n = p.buttons.len().max(1) as f32;
+    let each = (w - 2.0 * EDGE + 16.0) / n - 16.0;
+    for (i, b) in p.buttons.iter().enumerate() {
+        let bx = x + EDGE + i as f32 * (each + 16.0);
+        let first = i == 0 && p.red;
+        match p.wait.filter(|_| i == 0) {
+            Some((_, over)) => {
+                c.plate(bx, y, each, 68.0, 10.0, WHITE, 0.10);
+                if over > 0.02 {
+                    c.plate(bx, y, (each * over).max(20.0), 68.0, 10.0, if p.red { RED } else { WHITE }, 0.35);
+                }
+            }
+            None if first => c.plate(bx, y, each, 68.0, 10.0, RED, 1.0),
+            None => c.plate(bx, y, each, 68.0, 10.0, WHITE, 0.16),
+        }
+        let text = match p.wait.filter(|_| i == 0) {
+            Some((left, _)) => format!("{} IN {left}", b.text),
+            None => b.text.clone(),
+        };
+        let waits = i == 0 && p.wait.is_some();
+        let key = if pad { b.pad } else { b.key };
+        let kw = if key.chars().count() == 1 { 38.0 } else { c.width(key, HEAD, 25.0) + 22.0 };
+        let tw = c.width(&text, HEAD, 34.0);
+        let from = bx + (each - kw - 14.0 - tw) / 2.0;
+        if !waits {
+            c.button(key, from, y + 34.0);
+        }
+        c.text(&text, HEAD, from + kw + 14.0, y + 34.0, tw + 6.0, 34.0, WHITE, if waits { 0.6 } else { 1.0 });
+    }
+}
+
+/// Size of each window on a 1440 pixels high screen.
+const SIZES: [(f32, f32); 3] = [(PANEL_W, 1440.0), STRIP, POPUP];
+
+fn draw_part(window: usize, v: &View, c: &mut Canvas) {
+    match (window, &v.popup) {
+        (0, _) => draw(v, c),
+        (1, _) => draw_strip(v, c),
+        (_, Some(p)) => draw_popup(p, v.pad, c),
+        _ => {}
+    }
+}
+
+/// Top left corner of a window's picture on a screen of this size.
+fn corner(window: usize, v: &View, c: (i32, i32), w: i32, h: i32) -> (i32, i32) {
+    match window {
+        0 => (0, 0),
+        1 if !v.card.is_empty() => ((w - c.0) / 2, c.1 / 6),
+        1 => (w - c.0, h - c.1),
+        _ if v.popup.as_ref().is_some_and(|p| p.side) => (h / 20, (h - c.1) / 2),
+        _ => ((w - c.0) / 2, (h - c.1) / 2),
+    }
+}
+
 /// The whole screen over a plain picture.
 #[cfg(test)]
 pub fn save_bmp(v: &View, w: i32, h: i32, path: &str) {
     let k = h as f32 / 1440.0;
-    let (mut c, mut s) = (Canvas::new(PANEL_W, 1440.0, k).unwrap(), Canvas::new(STRIP.0, STRIP.1, k).unwrap());
-    let card = !v.card.is_empty();
-    if !card {
-        draw(v, &mut c);
-    }
-    draw_strip(v, &mut s);
     let mut px = vec![[0.45f32, 0.38, 0.30]; (w * h) as usize];
-    for (c, ox, oy) in [(&c, 0, 0), if card { (&s, (w - s.w) / 2, s.h / 6) } else { (&s, w - s.w, h - s.h) }] {
+    for (i, size) in SIZES.into_iter().enumerate() {
+        let Some(part) = v.part(i) else { continue };
+        let mut c = Canvas::new(size.0, size.1, k).unwrap();
+        draw_part(i, &part, &mut c);
+        let (ox, oy) = corner(i, &part, (c.w, c.h), w, h);
         for y in 0..c.h {
             for x in 0..c.w {
                 let p = c.px[(y * c.w + x) as usize];
@@ -569,11 +727,13 @@ fn run() {
         let style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
         let owner = game_rect().map_or(std::ptr::null_mut(), |g| g.0);
         let window = || CreateWindowExW(style, class, class, WS_POPUP, 0, 0, 1, 1, owner, std::ptr::null_mut(), module, std::ptr::null());
-        let windows = [window(), window()];
-        let mut canvases: Option<[Canvas; 2]> = None;
+        let windows = [window(), window(), window()];
+        let mut canvases: [Option<Canvas>; 3] = [None, None, None];
+        // What each window shows now.
+        let mut drawn: [Option<View>; 3] = [None, None, None];
         let mut at = (0, 0, 0, 0);
         while windows.iter().all(|h| !h.is_null()) {
-            let (view, fresh) = {
+            let view = {
                 let Ok(s) = SHARED.lock() else { break };
                 let Ok((mut s, _)) = WAKE.wait_timeout_while(s, Duration::from_millis(100), |s| s.view.is_some() && !s.fresh)
                 else {
@@ -583,7 +743,8 @@ fn run() {
                     s.view = None;
                 }
                 let Some(v) = s.view.clone() else { break };
-                (v, std::mem::take(&mut s.fresh))
+                s.fresh = false;
+                v
             };
             let mut msg: MSG = std::mem::zeroed();
             while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
@@ -593,38 +754,42 @@ fn run() {
                 windows.iter().for_each(|&h| {
                     ShowWindow(h, SW_HIDE);
                 });
+                drawn = [None, None, None];
                 continue;
             };
             let place = (r.left, r.top, r.right, r.bottom);
-            if !fresh && place == at && IsWindowVisible(windows[0]) != 0 {
-                continue;
+            if place != at {
+                canvases = [None, None, None];
+                drawn = [None, None, None];
+                at = place;
             }
-            if canvases.is_none() || place != at {
-                let k = (r.bottom - r.top) as f32 / 1440.0;
-                canvases = Canvas::new(PANEL_W, 1440.0, k).zip(Canvas::new(STRIP.0, STRIP.1, k)).map(|(a, b)| [a, b]);
-            }
-            let Some(both) = canvases.as_mut() else { break };
-            for (i, c) in both.iter_mut().enumerate() {
-                c.px.fill([0.0; 4]);
-                let card = !view.card.is_empty();
-                match (i, card) {
-                    (0, true) => {}
-                    (0, false) => draw(&view, c),
-                    _ => draw_strip(&view, c),
+            let k = (r.bottom - r.top) as f32 / 1440.0;
+            for i in 0..windows.len() {
+                let part = view.part(i);
+                if part == drawn[i] {
+                    continue;
                 }
+                let Some(v) = part else {
+                    ShowWindow(windows[i], SW_HIDE);
+                    drawn[i] = None;
+                    continue;
+                };
+                if canvases[i].is_none() {
+                    canvases[i] = Canvas::new(SIZES[i].0, SIZES[i].1, k);
+                }
+                let Some(c) = canvases[i].as_mut() else { continue };
+                c.px.fill([0.0; 4]);
+                draw_part(i, &v, c);
                 let px = c.pixels();
                 std::ptr::copy_nonoverlapping(px.as_ptr(), c.bits, px.len());
                 let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as _, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as _ };
-                let dst = if i == 0 {
-                    POINT { x: r.left, y: r.top }
-                } else if card {
-                    POINT { x: (r.left + r.right - c.w) / 2, y: r.top + c.h / 6 }
-                } else { POINT { x: r.right - c.w, y: r.bottom - c.h } };
+                let (x, y) = corner(i, &v, (c.w, c.h), r.right - r.left, r.bottom - r.top);
+                let dst = POINT { x: r.left + x, y: r.top + y };
                 let (src, size) = (POINT { x: 0, y: 0 }, SIZE { cx: c.w, cy: c.h });
                 UpdateLayeredWindow(windows[i], std::ptr::null_mut(), &dst, &size, c.dc, &src, 0, &blend, ULW_ALPHA);
                 ShowWindow(windows[i], SW_SHOWNOACTIVATE);
+                drawn[i] = Some(v);
             }
-            at = place;
         }
         for h in windows.into_iter().filter(|h| !h.is_null()) {
             DestroyWindow(h);

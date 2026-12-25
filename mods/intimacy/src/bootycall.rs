@@ -1272,6 +1272,19 @@ pub fn active_companion_name() -> &'static str {
     "Partner"
 }
 
+/// A saved stranger got another name: whoever is on the way or here goes by it too.
+pub fn renamed(old: &str, new: &'static str, model_key: u64) {
+    let Ok(mut st) = STATE.lock() else { return };
+    let st = &mut *st;
+    for g in std::iter::once(&mut st.current).chain(&mut st.others) {
+        for spec in std::iter::once(&mut g.active_spec).chain(&mut g.pending_spec) {
+            if spec.model_key == model_key && spec.display_name == old {
+                spec.display_name = new;
+            }
+        }
+    }
+}
+
 /// Queues summoning any companion (`CompanionSpec::mandy()` or a Fappages stripper).
 pub fn request_start_companion(spec: CompanionSpec) {
     if let Ok(mut st) = STATE.lock() {
