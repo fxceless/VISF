@@ -6,6 +6,7 @@
 //! Same split as `strangers_studio`: the frame tick reads input, the script pump touches her, the camera
 //! hook reads the framing, and `fitting_panel` draws in a window of its own.
 
+use crate::dressing::Fit;
 use crate::fitting_panel::{self, DPAD, Prompt, Row, Swatch, View};
 use crate::math::Vec3;
 use crate::pose;
@@ -152,8 +153,32 @@ const KINDS_ON: [&[u8]; 7] = [
     &[31, 32, 36, 37, 38],
 ];
 
+const ACCESSORIES: usize = 5;
+/// The line that opens everything she has on.
+const WORN: &str = "Wearing Now";
+/// Places on the body nothing in the catalog goes to, and what is worn there.
+const ELSEWHERE: [(u32, &str); 13] = [
+    (0x7A4C_DFC3, "GOGGLES"),
+    (0x5FC2_9285, "NECKWEAR"),
+    (0xC612_EE21, "ANKLET"),
+    (0x5438_003C, "ACCESSORY"),
+    (0x8009_30D2, "BODY PIERCING"),
+    (0xA0D2_7180, "BACKPACK"),
+    (0x3F7F_3587, "BADGE"),
+    (0x76F0_E272, "APRON"),
+    (0xD26C_92CC, "CAPE"),
+    (0x485E_E834, "VEST"),
+    (0xE06D_30CE, "COAT"),
+    (0x1F46_FAEE, "SWEATER"),
+    (0xB26E_035D, "LINGERIE"),
+];
+
+fn elsewhere(slot: u32) -> Option<&'static str> {
+    ELSEWHERE.iter().find(|e| e.0 == slot).map(|e| e.1)
+}
+
 fn group(kind: u8) -> usize {
-    KINDS_ON.iter().position(|k| k.contains(&kind)).unwrap_or(5)
+    KINDS_ON.iter().position(|k| k.contains(&kind)).unwrap_or(ACCESSORIES)
 }
 
 fn kind_name(kind: u8) -> &'static str {
@@ -173,6 +198,8 @@ enum Inside {
     Garments(Vec<Garment>),
     /// One of `BODY_PARTS`.
     Body(usize),
+    /// What she has on, to take it off.
+    Worn,
 }
 
 /// A line of a list and what it opens.
@@ -187,7 +214,7 @@ impl Section {
         match &self.inside {
             Inside::Sections(s) => s.iter().flat_map(Section::pieces).collect(),
             Inside::Garments(g) => g.iter().flat_map(|g| g.pieces.iter().copied()).collect(),
-            Inside::Body(_) => Vec::new(),
+            Inside::Body(_) | Inside::Worn => Vec::new(),
         }
     }
 }
@@ -243,6 +270,14 @@ struct Room {
     before: Vec<Piece>,
     picked: Vec<Piece>,
     want: Vec<Piece>,
+    /// What was picked when it last was all on her, and what she really has on.
+    good: Vec<Piece>,
+    worn: Vec<Piece>,
+    /// The piece the player is choosing right now.
+    newest: Option<Piece>,
+    /// What the game makes of the changes, and of having nothing on.
+    fit: Fit,
+    bare_fit: Fit,
     changed_ms: u64,
     next_put_ms: u64,
     tries: u8,
@@ -345,6 +380,11 @@ impl Room {
             before: Vec::new(),
             picked: Vec::new(),
             want: Vec::new(),
+            good: Vec::new(),
+            worn: Vec::new(),
+            newest: None,
+            fit: Fit::default(),
+            bare_fit: Fit::default(),
             changed_ms: now,
             next_put_ms: 0,
             tries: 0,
@@ -400,6 +440,7 @@ impl Room {
                 }
             }
         }
+        self.tabs[ACCESSORIES].insert(0, Section { name: WORN.into(), inside: Inside::Worn });
     }
 
     fn stock_body(&mut self) {
@@ -521,12 +562,58 @@ impl Room {
     }
 
     fn word(&self, p: &Piece) -> &'static str {
-        word(self.kind_at(p), PIECES_BY_ITEM.get(&p.item).map_or("", |&i| PIECES[i].1))
+        match (self.kind_at(p), elsewhere(p.slot)) {
+            (None, Some(word)) => word,
+            (kind, _) => word(kind, PIECES_BY_ITEM.get(&p.item).map_or("", |&i| PIECES[i].1)),
+        }
+    }
+
+    /// Her own body, or something nobody knows: it stays on.
+    fn hers(&self, p: &Piece) -> bool {
+        match self.kind_at(p) {
+            Some(31..=38) => !PIECES_BY_ITEM.contains_key(&p.item),
+            Some(_) => false,
+            None => elsewhere(p.slot).is_none(),
+        }
+    }
+
+    /// Everything she has on that can come off, accessories first. `None` when that list isn't open.
+    fn wearing(&self) -> Option<Vec<Piece>> {
+        if !matches!(self.open()?.inside, Inside::Worn) {
+            return None;
+        }
+        // Also what the game keeps on her by itself.
+        let own = self.worn.iter().filter(|w| self.fit.insists(w.item) && !self.picked.iter().any(|p| p.item == w.item));
+        let mut all: Vec<Piece> = self.fit.goes(&self.picked);
+        all.extend(own);
+        all.retain(|p| !self.hers(p) && !matches!(self.kind_at(p), Some(31..=38)));
+        all.sort_by_key(|p| match self.kind_at(p) {
+            Some(k) => {
+                let tab = group(k);
+                let at = KINDS_ON.get(tab).and_then(|all| all.iter().position(|&x| x == k)).unwrap_or(0);
+                (tab != ACCESSORIES, tab, at)
+            }
+            None => (false, ACCESSORIES, usize::MAX),
+        });
+        Some(all)
+    }
+
+    /// A worn piece on the list: its name when it has one, else what it is.
+    fn label(&self, p: &Piece) -> String {
+        if let Some(&i) = PIECES_BY_ITEM.get(&p.item) {
+            let (name, colour) = (PIECES[i].1, PIECES[i].2);
+            return if colour.is_empty() { name.into() } else { format!("{name}, {colour}") };
+        }
+        let word = self.word(p);
+        word[..1].to_owned() + &word[1..].to_lowercase()
     }
 
     /// What the button for taking something off is about: on a garment what is there now or in its way, in a
     /// list what she wears of the chosen line.
     fn removable(&self) -> Option<Piece> {
+        if let Some(all) = self.wearing() {
+            return all.get(self.line).copied();
+        }
         let lines = self.lines();
         let (items, kind): (Vec<usize>, Option<u8>) = match self.shown() {
             Some(i) => (vec![i], Some(PIECES[i].0)),
@@ -536,8 +623,7 @@ impl Room {
         let items: HashSet<u32> = items.iter().map(|&i| PIECES[i].3).collect();
         let rank = |p: &Piece| {
             let there = self.kind_at(p)?;
-            // Her own skin and hair are not in the catalog and stay on.
-            if there > 30 && !PIECES_BY_ITEM.contains_key(&p.item) {
+            if self.hers(p) {
                 None
             } else if items.contains(&p.item) {
                 Some(0)
@@ -554,8 +640,47 @@ impl Room {
 
     fn take_off(&mut self) {
         if let Some(p) = self.removable() {
-            self.picked.retain(|w| *w != p);
+            self.fit.removed(p.item);
+            // What the game took off for it is not to come back on by itself.
+            self.prune();
+            self.picked.retain(|w| w.item != p.item);
+            self.newest = None;
             self.settle();
+            if let Some(left) = self.wearing() {
+                self.line = self.line.min(left.len().saturating_sub(1));
+            }
+        }
+    }
+
+    /// The game has the last word on what goes together: what gave way to something newer is not picked any
+    /// more. Her hair and skin are, for when the other thing is gone again.
+    fn prune(&mut self) {
+        let goes = self.fit.goes(&self.picked);
+        let picked = std::mem::take(&mut self.picked);
+        self.picked = picked.into_iter().filter(|p| goes.contains(p) || self.hers(p)).collect();
+    }
+
+    /// The shown piece goes on her now.
+    fn choose(&mut self) {
+        let Some(piece) = self.shown() else { return };
+        let p = Piece { item: PIECES[piece].3, variant: self.style_of(piece), slot: self.slots[&PIECES[piece].3] };
+        if self.newest != Some(p) {
+            self.fit.chosen(p);
+            self.newest = Some(p);
+        }
+    }
+
+    /// The game doesn't put it on her: back to what she had on before that.
+    fn give_up(&mut self, off: &[Piece], on: &[Piece]) {
+        self.tries = 0;
+        if let Some(n) = self.newest.take().filter(|n| on.iter().any(|p| p.item == n.item)) {
+            if self.picked.iter().any(|p| p.item == n.item) {
+                self.picked = self.good.clone();
+            }
+            (self.want, self.save) = (self.picked.clone(), false);
+            self.note = "That one doesn't fit her.".into();
+        } else {
+            self.fit.accept(off, on);
         }
     }
 
@@ -634,6 +759,11 @@ impl Room {
                 }
             }
             self.moved(now);
+        } else if let Some(n) = self.wearing().map(|all| all.len()) {
+            if dir < 2 && n > 0 {
+                self.line = next(self.line, n);
+            }
+            self.note.clear();
         } else if dir < 2 && !self.lines().is_empty() {
             self.line = next(self.line, self.lines().len());
             self.note.clear();
@@ -662,6 +792,7 @@ impl Room {
     /// Up one page: what was only tried on comes off again.
     fn go_back(&mut self) {
         self.want = self.picked.clone();
+        self.newest = None;
         (self.trying, self.flip, self.style) = (false, false, None);
         self.line = self.path.pop().unwrap_or(0);
         self.note.clear();
@@ -671,8 +802,12 @@ impl Room {
         if let Some(piece) = self.shown() {
             if self.settled() {
                 // On what she wears already the button takes it off.
+                self.fit.removed(PIECES[piece].3);
+                self.prune();
                 self.picked.retain(|w| w.item != PIECES[piece].3);
+                self.newest = None;
             } else {
+                self.choose();
                 let (over, on) = self.over();
                 if on && !self.flip {
                     self.hidden = over;
@@ -680,8 +815,11 @@ impl Room {
                     self.hidden = vec![p];
                 }
                 self.picked = self.with_choice();
+                self.prune();
             }
             self.settle();
+        } else if self.wearing().is_some() {
+            self.take_off();
         } else if self.line < self.lines().len() {
             self.path.push(self.line);
             self.line = 0;
@@ -751,6 +889,17 @@ impl Room {
             v.prompts.push(prompt("BACK", "B", "BKSP"));
             return v;
         }
+        if let Some(all) = self.wearing() {
+            let row = |name: String, on| Row { name, on, slider: None };
+            v.rows = all.iter().map(|p| row(self.label(p), true)).collect();
+            if let Some(p) = all.get(self.line) {
+                v.prompts.push(prompt(&format!("REMOVE {}", self.word(p)), "X", "F"));
+            } else {
+                v.rows.push(row("Nothing to take off".into(), false));
+            }
+            v.prompts.push(prompt("BACK", "B", "BKSP"));
+            return v;
+        }
         if let (Some(all), Some(piece)) = (self.garments(), self.shown()) {
             let g = &all[self.garment];
             v.item = g.name.to_uppercase();
@@ -800,11 +949,12 @@ impl Room {
             .iter()
             .map(|s| Row {
                 name: s.name.clone(),
-                on: s.pieces().into_iter().any(|i| self.has_on(i).is_some()),
+                on: matches!(s.inside, Inside::Worn) || s.pieces().into_iter().any(|i| self.has_on(i).is_some()),
                 slider: None,
             })
             .collect();
         if self.path.is_empty() {
+            v.prompts.push(prompt("CAMERA HEIGHT", "LS", "Z X"));
             v.beside = self.name.to_uppercase();
             v.tabs = GROUPS.to_vec();
             v.tab = self.group;
@@ -888,7 +1038,7 @@ pub fn tick(now: u64, scene_active: bool, input: &Input) {
     }
     let dt = (now.saturating_sub(r.last_tick) as f32 / 1000.0).min(0.1);
     r.last_tick = now;
-    r.framing = studio::turned(r.framing, input.turn, input.zoom, dt);
+    r.framing = studio::turned(r.framing, input, dt);
     let steps = r.repeat.steps(input.dir, now);
     for d in (0..4).filter(|&d| steps[d]) {
         if r.posing.is_some() { pose::menu_step(&mut r.posing, r.man, d) } else { r.step(d, now) }
@@ -913,6 +1063,7 @@ pub fn tick(now: u64, scene_active: bool, input: &Input) {
     }
     if input.off && r.on_body_page() {
         (r.clothed, r.tries) = (!r.clothed, 0);
+        r.bare_fit = Fit::default();
     } else if input.off {
         r.take_off();
     }
@@ -929,11 +1080,13 @@ pub fn tick(now: u64, scene_active: bool, input: &Input) {
     } else if input.back && !r.save {
         // The pump saves once she really has on what was picked.
         r.want = r.picked.clone();
+        r.newest = None;
         (r.trying, r.tries) = (false, 0);
         r.save = true;
         r.note = "Saving...".into();
     }
     if r.trying && now.saturating_sub(r.changed_ms) >= TRY_DELAY_MS {
+        r.choose();
         r.want = r.with_choice();
         r.trying = false;
     }
@@ -982,6 +1135,7 @@ pub fn pump_script_thread_locked(now: u64) {
                     }
                 }
                 pose::release_locked();
+                undress::free_outfit(r.ped.0);
             }
             *guard = None;
             PHASE.store(IDLE, Ordering::Release);
@@ -1051,7 +1205,9 @@ fn begin(now: u64) {
     pose::meet(r.man);
     r.viewer = viewer;
     r.framing = studio::clear_framing(head, viewer).unwrap_or_default();
-    (r.before, r.picked, r.want) = (worn.clone(), worn.clone(), worn);
+    (r.before, r.good, r.picked, r.want, r.worn) = (worn.clone(), worn.clone(), worn.clone(), worn.clone(), worn);
+    // Only the player changes her clothes in here.
+    undress::hold_outfit(ped);
     r.body = crate::body::read(ped);
     r.body_before = r.body.clone();
     r.stock_body();
@@ -1094,10 +1250,23 @@ fn dress(now: u64) {
     let worn = undress::worn_pieces(ped);
     // Only to look at while the sliders are open: what she wears stays as it was picked.
     let bare = r.bare.filter(|_| r.on_body_page() && !r.clothed && !r.save);
-    let want = bare.map_or_else(|| r.want.clone(), |b| undress::bare_look(b, &r.picked));
-    let (off, on) = strangers::look_steps(&worn, &want);
+    let ((off, on), newest) = if let Some(b) = bare {
+        r.fit.drop_question();
+        r.bare_fit.learn(&worn);
+        (r.bare_fit.steps(&worn, &undress::bare_look(b, &r.fit.goes(&r.picked))), None)
+    } else {
+        r.bare_fit.drop_question();
+        if r.fit.learn(&worn) {
+            r.prune();
+        }
+        (r.fit.steps(&worn, &r.want), r.newest)
+    };
+    r.worn.clone_from(&worn);
     if off.is_empty() && on.is_empty() {
         r.tries = 0;
+        if bare.is_none() && !r.trying && r.newest.is_none_or(|n| r.picked.contains(&n)) {
+            r.good = r.picked.clone();
+        }
         if r.save {
             let changed: Body = r
                 .body
@@ -1115,18 +1284,13 @@ fn dress(now: u64) {
         return; // as far as the game lets it
     }
     if r.tries >= 5 {
-        // The game left it out: back to the last picked look, or to the one she came in with.
-        let failed_pick = r.want == r.picked;
-        if failed_pick {
-            r.picked = r.before.clone();
-        }
-        r.want = r.picked.clone();
-        (r.tries, r.save) = (0, false);
-        r.note = "That one doesn't fit her.".into();
+        r.give_up(&off, &on);
         return;
     }
     match put(ped, &off, &on) {
         Ok(()) => {
+            let fit = if bare.is_some() { &mut r.bare_fit } else { &mut r.fit };
+            fit.asked(worn, off, on, newest);
             r.tries += 1;
             r.next_put_ms = now + 700;
         }
@@ -1144,9 +1308,10 @@ fn finish(name: &'static str, key: u64, ped: usize, handle: u32, worn: Vec<Piece
     let mut body = strangers::saved_look(name, key).map(|l| l.1).unwrap_or_default();
     body.retain(|b| !changed.iter().any(|c| c.0 == b.0));
     body.extend(changed);
+    let look = worn.clone();
     let ok = strangers::save_look(name, key, worn, body.clone());
     if ok {
-        crate::body::keep(ped, handle, body);
+        crate::body::keep(ped, handle, body, look);
         close(&format!("{name}'s look is saved. She wears it every time from now on."));
     } else if let Ok(mut g) = ROOM.lock()
         && let Some(r) = g.as_mut()
@@ -1467,6 +1632,73 @@ mod tests {
     }
 
     #[test]
+    fn what_she_has_on_is_listed_and_comes_off() {
+        let mut r = room();
+        let own = |slot| Piece { item: slot + 5_000, variant: 0, slot };
+        // Head, hair and skin nobody knows, headphones and an anklet of her own, a top.
+        r.picked = vec![own(7), own(131), own(100), own(121), own(0xC612_EE21)];
+        (r.want, r.good) = (r.picked.clone(), r.picked.clone());
+        r.group = ACCESSORIES;
+        assert_eq!((r.view().rows[0].name.as_str(), r.view().rows[0].on), (WORN, true));
+        r.pick(0);
+        let names = |r: &Room| r.view().rows.iter().map(|x| x.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&r), ["Headphones", "Anklet", "T-shirt"]);
+        assert!(r.view().prompts.iter().any(|p| p.text == "REMOVE HEADPHONES" && p.pad == "X"));
+        r.step(0, 0);
+        r.take_off();
+        assert_eq!((names(&r), r.line), (vec!["Headphones".to_owned(), "Anklet".into()], 1));
+        r.pick(0);
+        r.pick(0);
+        assert_eq!(names(&r), ["Nothing to take off"]);
+        r.pick(0);
+        r.step(1, 0);
+        assert_eq!((r.picked == [own(7), own(131)], r.want == r.picked, r.line), (true, true, 0));
+        // Something the game keeps on her is there too.
+        r.worn = vec![own(7), own(122)];
+        r.fit.accept(&[own(122)], &[]);
+        assert_eq!(names(&r), ["Necklace"]);
+        r.take_off();
+        assert!(!r.fit.insists(own(122).item), "tried again");
+    }
+
+    #[test]
+    fn a_hat_keeps_the_headphones_off_for_good() {
+        let mut r = room();
+        let own = |slot| Piece { item: slot + 5_000, variant: 0, slot };
+        r.picked = vec![own(7), own(121)];
+        (r.want, r.good) = (r.picked.clone(), r.picked.clone());
+        open(&mut r, 17);
+        r.choose();
+        r.want = r.with_choice();
+        let hat = r.newest.unwrap();
+        // The game takes the headphones off for it.
+        r.fit.asked(vec![own(7), own(121)], vec![], vec![hat], Some(hat));
+        assert!(r.fit.learn(&[own(7), hat]));
+        r.prune();
+        assert_eq!(kinds(&r), [7, 121], "only tried on");
+        assert_eq!(r.fit.steps(&[own(7), hat], &r.want), (vec![], vec![]));
+        r.pick(0);
+        assert_eq!(kinds(&r), [7, 117]);
+        r.take_off();
+        assert_eq!(kinds(&r), [7]);
+    }
+
+    #[test]
+    fn a_piece_that_doesnt_fit_brings_nothing_older_back() {
+        let mut r = room();
+        let phones = Piece { item: 9_999, variant: 0, slot: 121 };
+        r.before = vec![Piece { item: 1, variant: 0, slot: 7 }, phones];
+        r.picked = r.before.clone();
+        open(&mut r, 21);
+        r.take_off();
+        r.good = r.picked.clone();
+        wear(&mut r, 17, 1);
+        let on = [r.newest.unwrap()];
+        r.give_up(&[], &on);
+        assert_eq!((kinds(&r), r.want == r.picked, r.note.is_empty()), (vec![7], true, false));
+    }
+
+    #[test]
     fn the_body_page_can_show_her_clothes() {
         let mut r = room();
         r.group = BODY_GROUP;
@@ -1530,5 +1762,11 @@ mod tests {
         wear(&mut r, 12, 1);
         open(&mut r, 13);
         fitting_panel::save_bmp(&View { pad: true, ..r.view() }, 2560, 1440, &format!("{out}/p5.bmp"));
+        wear(&mut r, 21, 1);
+        r.go_back();
+        fitting_panel::save_bmp(&View { pad: true, ..r.view() }, 2560, 1440, &format!("{out}/p6.bmp"));
+        r.line = 0;
+        r.pick(0);
+        fitting_panel::save_bmp(&View { pad: true, ..r.view() }, 2560, 1440, &format!("{out}/p7.bmp"));
     }
 }

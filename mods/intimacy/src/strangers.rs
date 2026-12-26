@@ -984,7 +984,7 @@ pub fn on_companion_spawned(ped: usize, spec: &CompanionSpec) {
     let (Some((pieces, body)), Some(handle)) = (look, entity_handle(ped)) else {
         return;
     };
-    crate::body::keep(ped, handle, body);
+    crate::body::keep(ped, handle, body, pieces.clone());
     let next_ms = crate::now_ms() + 250;
     if let Ok(mut j) = JOB.lock() {
         *j = Some(LookJob {

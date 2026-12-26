@@ -14,8 +14,12 @@
 - The body sliders have the names of what they change (breasts bigger, hip width, thigh muscle and so on). All 56 controls have a slider of their own, so "more" and "less" of something can be mixed. The body page shows her without clothes; **X / F** shows them again. Which control is which: SixNG's reading of the game's body shapes, through Modmee (GPL-3.0).
 - **Options**, **Flirt** and **Spend Time** stay on the screen while LT is held on somebody. The game used to hide them for that time.
 - All photos in the Strangers app are shown with the same soft light, contrast and warm colours, so dark ones can be seen on the small screen. The saved photos stay as they are. **Photo Look** in the settings turns it off.
-- Move and turn people for a new photo: the left stick (arrow keys) moves them, away from a wall or from you, and **LB / RB** (Q / E) turns them. The camera comes along. They stop at walls, furniture and ledges.
+- Move and turn people for a new photo: the D-pad (arrow keys) moves them, away from a wall or from you, and **LB / RB** (Q / E) turns them. The camera comes along. They stop at walls, furniture and ledges.
 - **Scene Lights**: 13 lights around you during a scene, low and high on every side, that move with you. They are off at first; **LB + RT** or **G** goes through low, medium, high, very high and off, and the settings have it too.
+- The left stick (Z / X) moves the camera up and down for a new photo and in the changing room.
+- **Wearing Now**, first under Accessories in the changing room, lists everything she has on, her own things too, and **X / F** takes it off.
+- Fixed clothes going on and off again and again in the changing room. The game takes headphones off for some hats and the other way round, and the mod kept putting the older one back. Now the one chosen last stays on, and headphones that were taken off stay off when the game puts a model's own ones back.
+- Light skin next to dark clothes no longer comes out too bright in the photos.
 - One press on an Xbox controller counts once. The title passes the same press on a little later, and a short tap could change the camera or the position twice.
 - Messages wait until a photo is taken, so they are no longer in the picture.
 - A new photo is taken the moment you press the button, and you can go on while it is saved. It used to hide the buttons and wait half a second first, and to ignore a press while she was still turning.
@@ -23,7 +27,7 @@
 - She stands still in the changing room and for a new photo. **Pose** (LT / T) opens a list of poses, emotes and dances from the game; Y / R switches between a frozen and a moving pose.
 - **Flirt** goes to the person you focus on with LT, or without LT to the one in the middle of the screen. It used to pick the closest one in front of you. **Flirt** and **Spend Time** also work from a distance while you focus on the person, and focusing on another guest makes the prompts about her.
 - Fixed people staying pinned in place after they were let go: a hold is now always taken and released outside of any game script. The game files a hold under the script that is running, so one taken in one script and released in another stayed for good. This also works under launchers that move the game's thread storage.
-- Up to 52 contacts (was 31). Cards scroll with Up / Down, the left stick or the mouse wheel. A bar over the card shows who she is and what every button does.
+- Up to 52 contacts (was 31). Cards scroll with Up / Down or the mouse wheel, and the left stick only walks. A bar over the card shows who she is and what every button does.
 - Portraits are sharper, wait for the picture to settle, and are brightened when it is dark. Photos taken before stay as they are until you retake them.
 - Flirting, contacts, scenes, clubs and escorts check the person against the game's adult and child models, heads and clothes. Anyone who can't be confirmed as an adult is refused.
 

@@ -24,6 +24,7 @@ mod body;
 mod bootycall;
 mod camera;
 mod coexist;
+mod dressing;
 mod dualsense;
 mod escort;
 mod face;
@@ -1574,18 +1575,22 @@ fn tick_frame() {
 
     let (lx, ly) = pad.left_stick();
     let arrow = |button: u32, key: i32, stick: bool| pad.held(button) || keys.held(key) || stick;
-    let dir = [
-        arrow(gamepad::BTN_DPAD_UP, 0x26, ly > 0.6),
-        arrow(gamepad::BTN_DPAD_DOWN, 0x28, ly < -0.6),
-        arrow(gamepad::BTN_DPAD_LEFT, 0x25, lx < -0.6),
-        arrow(gamepad::BTN_DPAD_RIGHT, 0x27, lx > 0.6),
-    ];
+    let arrows = |stick: bool| {
+        [
+            arrow(gamepad::BTN_DPAD_UP, 0x26, stick && ly > 0.6),
+            arrow(gamepad::BTN_DPAD_DOWN, 0x28, stick && ly < -0.6),
+            arrow(gamepad::BTN_DPAD_LEFT, 0x25, stick && lx < -0.6),
+            arrow(gamepad::BTN_DPAD_RIGHT, 0x27, stick && lx > 0.6),
+        ]
+    };
+    // The left stick walks while the phone is out, and lifts the camera in the two screens.
+    let dir = arrows(false);
     let hit = |button: u32, key: i32| foreground && (pad.pressed(button) || keys.pressed(key));
 
     // A box about one of the saved strangers has every button and key.
     if person_menu::owns_input() {
         let boxed = person_menu::Buttons {
-            dir,
+            dir: arrows(!person_menu::is_on_phone()),
             a: foreground && pad.pressed(gamepad::BTN_A),
             b: foreground && pad.pressed(gamepad::BTN_B),
             y: foreground && pad.pressed(gamepad::BTN_Y),
@@ -1638,7 +1643,8 @@ fn tick_frame() {
     let input = strangers_studio::Input {
         turn: rx + axis(b'D', b'A'),
         zoom: ry + axis(b'W', b'S'),
-        walk: (lx + axis(0x27, 0x25), ly + axis(0x26, 0x28)),
+        lift: ly + axis(b'Z', b'X'),
+        walk: (dir[3] as i8 as f32 - dir[2] as i8 as f32, dir[0] as i8 as f32 - dir[1] as i8 as f32),
         spin: [(gamepad::BTN_RB, b'E', 1.0), (gamepad::BTN_LB, b'Q', -1.0)]
             .into_iter()
             .filter(|&(button, key, _)| pad.held(button) || keys.held(key as i32))

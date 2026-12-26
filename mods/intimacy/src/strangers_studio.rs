@@ -51,17 +51,23 @@ const PLAYER_ROOM: f32 = 0.6;
 const STEP_UP: f32 = 0.3;
 const STEP_DOWN: f32 = 0.45;
 const DIST: (f32, f32) = (0.9, 4.0);
+/// How fast the camera goes up and down, in m/s, and what it looks at then at the most, from her head: her
+/// feet and just over her.
+const LIFT: f32 = 0.9;
+const LOOK_AT: (f32, f32) = (-1.5, 0.15);
 const FULL_BODY_DIST: f32 = 3.2;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Framing {
     angle: f32,
     dist: f32,
+    /// How much higher the camera is than usual.
+    height: f32,
 }
 
 impl Default for Framing {
     fn default() -> Self {
-        Framing { angle: 0.45, dist: 1.2 }
+        Framing { angle: 0.45, dist: 1.2, height: 0.0 }
     }
 }
 
@@ -123,6 +129,8 @@ static SESSION: Mutex<Option<Session>> = Mutex::new(None);
 pub struct Input {
     pub turn: f32,
     pub zoom: f32,
+    /// The camera up and down.
+    pub lift: f32,
     /// The person in a photo: right and away from the camera, and round.
     pub walk: (f32, f32),
     pub spin: f32,
@@ -256,7 +264,7 @@ pub fn request(name: &'static str, model_key: u64, far: bool, now: u64) {
         player: (0, 0),
         viewer: Vec3::default(),
         held: false,
-        framing: Framing { angle: 0.75, dist: FULL_BODY_DIST },
+        framing: Framing { angle: 0.75, dist: FULL_BODY_DIST, height: 0.0 },
         last_tick: now,
         last_input: now,
         armed: false,
@@ -323,10 +331,12 @@ fn end(id: u64, text: Option<&str>) {
     }
 }
 
-pub fn turned(mut f: Framing, turn: f32, zoom: f32, dt: f32) -> Framing {
+pub fn turned(mut f: Framing, input: &Input, dt: f32) -> Framing {
     use std::f32::consts::{PI, TAU};
-    f.angle = (f.angle + turn.clamp(-1.0, 1.0) * 1.5 * dt + PI).rem_euclid(TAU) - PI;
-    f.dist = (f.dist - zoom.clamp(-1.0, 1.0) * 1.6 * dt).clamp(DIST.0, DIST.1);
+    f.angle = (f.angle + input.turn.clamp(-1.0, 1.0) * 1.5 * dt + PI).rem_euclid(TAU) - PI;
+    f.dist = (f.dist - input.zoom.clamp(-1.0, 1.0) * 1.6 * dt).clamp(DIST.0, DIST.1);
+    let usual = look_down(f.dist);
+    f.height = (f.height + input.lift.clamp(-1.0, 1.0) * LIFT * dt).clamp(LOOK_AT.0 - usual, LOOK_AT.1 - usual);
     f
 }
 
@@ -382,7 +392,7 @@ pub fn tick(now: u64, scene_active: bool, input: &Input) {
     {
         let Ok(mut g) = SESSION.lock() else { return };
         let Some(g) = g.as_mut().filter(|g| g.id == s.id) else { return };
-        let framing = turned(g.framing, input.turn, input.zoom, dt);
+        let framing = turned(g.framing, input, dt);
         if framing != g.framing || input.light {
             g.moved = now;
         }
@@ -439,7 +449,8 @@ fn view(name: &str, man: bool, posing: Option<pose::At>, now: pose::Choice, pad:
         return View { pad, ..v };
     }
     let prompts = vec![
-        prompt("MOVE", "LS", "ARROWS"),
+        prompt("CAMERA HEIGHT", "LS", "Z X"),
+        prompt("MOVE", fitting_panel::DPAD, "ARROWS"),
         prompt("TURN", "LB RB", "Q E"),
         light_prompt(),
         prompt("POSE", "LT", "T"),
@@ -497,12 +508,21 @@ fn side(head: Vec3, viewer: Vec3, angle: f32) -> Option<Vec3> {
     (d.is_finite() && d >= 0.05 && head.z.is_finite()).then(|| flat.scale(1.0 / d).rotate_z(angle))
 }
 
+/// From close by to all of her in the picture.
+fn wide(dist: f32) -> f32 {
+    ((dist - 1.0) / (FULL_BODY_DIST - 1.0)).clamp(0.0, 1.0)
+}
+
+/// How far from her head the camera looks, without `height`.
+fn look_down(dist: f32) -> f32 {
+    -0.10 - 0.70 * wide(dist)
+}
+
 /// Close: head and shoulders. Far: all of her, head to feet. How far away the player is doesn't matter.
 pub fn frame(head: Vec3, viewer: Vec3, f: Framing) -> Option<(Vec3, Vec3)> {
     let dir = side(head, viewer, f.angle)?;
-    let t = ((f.dist - 1.0) / (FULL_BODY_DIST - 1.0)).clamp(0.0, 1.0);
-    let at = head.add(Vec3::new(0.0, 0.0, -0.10 - 0.70 * t));
-    let pos = head.add(dir.scale(f.dist)).add(Vec3::new(0.0, 0.0, 0.04 - 0.50 * t));
+    let at = head.add(Vec3::new(0.0, 0.0, look_down(f.dist) + f.height));
+    let pos = head.add(dir.scale(f.dist)).add(Vec3::new(0.0, 0.0, 0.04 - 0.50 * wide(f.dist) + f.height));
     Some((pos, at))
 }
 
@@ -523,7 +543,7 @@ pub fn camera() -> Option<(Vec3, Vec3, f32)> {
 pub fn clear_framing(head: Vec3, viewer: Vec3) -> Option<Framing> {
     for dist in [FULL_BODY_DIST, 2.4, 1.6] {
         for angle in [0.75, -0.75, 1.2, -1.2, 0.45, -0.45] {
-            let f = Framing { angle, dist };
+            let f = Framing { angle, dist, height: 0.0 };
             if frame(head, viewer, f).is_some_and(|(pos, at)| {
                 rva::probe_world_ray(at, pos, rva::WORLD_PROBE_FLAGS_MAP_AND_PROPS).is_none()
             }) {
@@ -736,10 +756,33 @@ mod tests {
     }
 
     #[test]
-    fn the_stick_moves_her_as_the_camera_sees_it() {
+    fn the_left_stick_moves_the_camera_straight_up_and_down() {
+        let (head, viewer) = (Vec3::new(3.0, 4.0, 1.62), Vec3::new(4.0, 6.0, 1.8));
+        for dist in [DIST.0, 1.6, FULL_BODY_DIST, DIST.1] {
+            let start = Framing { angle: 0.6, dist, height: 0.0 };
+            let (pos, at) = frame(head, viewer, start).unwrap();
+            for (lift, look) in [(1.0, LOOK_AT.1), (-1.0, LOOK_AT.0)] {
+                let input = Input { lift, ..Input::default() };
+                let f = turned(start, &input, 0.1);
+                let (p, a) = frame(head, viewer, f).unwrap();
+                assert!((p.z - pos.z - LIFT * 0.1 * lift).abs() < 1e-4 && (a.z - at.z - (p.z - pos.z)).abs() < 1e-4);
+                assert!((p.x - pos.x).abs() + (p.y - pos.y).abs() < 1e-5);
+                // It ends at her feet and just over her head, never in the floor, also after going closer.
+                let f = (0..60).fold(f, |f, _| turned(f, &input, 0.1));
+                let (p, a) = frame(head, viewer, f).unwrap();
+                assert!((a.z - head.z - look).abs() < 1e-3 && p.z > 0.1, "{dist} {lift}: {p:?} {a:?}");
+                let near = (0..60).fold(f, |f, _| turned(f, &Input { zoom: 1.0, ..Input::default() }, 0.1));
+                let (p, a) = frame(head, viewer, near).unwrap();
+                assert!(p.z > 0.1 && a.z <= head.z + LOOK_AT.1 + 1e-3 && a.z >= head.z + LOOK_AT.0 - 1e-3);
+            }
+        }
+    }
+
+    #[test]
+    fn the_arrows_move_her_as_the_camera_sees_it() {
         let (head, viewer) = (Vec3::new(3.0, 4.0, 1.62), Vec3::new(4.0, 6.0, 1.8));
         for angle in [0.0, 0.75, -2.0] {
-            let f = Framing { angle, dist: 1.6 };
+            let f = Framing { angle, dist: 1.6, height: 0.0 };
             let camera = side(head, viewer, angle).unwrap();
             let pos = frame(head, viewer, f).unwrap().0;
             let away = stroll(camera, (0.0, 1.0), 0.1);
@@ -797,18 +840,18 @@ mod tests {
     #[test]
     fn default_framing_shows_her_from_head_to_feet() {
         let head = Vec3::new(0.0, 0.0, 1.62);
-        let (pos, at) = frame(head, Vec3::new(0.0, 1.5, 1.8), Framing { angle: 0.75, dist: FULL_BODY_DIST }).unwrap();
+        let (pos, at) = frame(head, Vec3::new(0.0, 1.5, 1.8), Framing { angle: 0.75, dist: FULL_BODY_DIST, height: 0.0 }).unwrap();
         // The picture is the middle 80% of the screen's height.
         let half = pos.dist(at) * (0.5 * FOV.to_radians()).tan() * 0.8;
         assert!(at.z + half > 1.62 + 0.15, "hair in frame");
         assert!(at.z - half < 0.0, "feet in frame");
-        assert!(frame(head, head, Framing { angle: 0.0, dist: 1.0 }).is_none());
+        assert!(frame(head, head, Framing { angle: 0.0, dist: 1.0, height: 0.0 }).is_none());
     }
 
     #[test]
     fn closest_framing_keeps_the_face() {
         let head = Vec3::new(0.0, 0.0, 1.62);
-        let (pos, at) = frame(head, Vec3::new(0.0, 1.5, 1.8), Framing { angle: 0.0, dist: DIST.0 }).unwrap();
+        let (pos, at) = frame(head, Vec3::new(0.0, 1.5, 1.8), Framing { angle: 0.0, dist: DIST.0, height: 0.0 }).unwrap();
         let half = pos.dist(at) * (0.5 * FOV.to_radians()).tan() * 0.8;
         assert!(at.z + half > 1.62 + 0.15 && at.z - half < 1.62 - 0.2);
     }
@@ -817,7 +860,7 @@ mod tests {
     fn the_lamp_stands_between_the_camera_and_her() {
         let (head, viewer) = (Vec3::new(5.0, 2.0, 1.62), Vec3::new(5.0, 3.5, 1.8));
         for dist in [DIST.0, 1.2, FULL_BODY_DIST, DIST.1] {
-            let f = Framing { angle: 0.6, dist };
+            let f = Framing { angle: 0.6, dist, height: 0.0 };
             let (at, camera) = (lamp(head, viewer, f).unwrap(), frame(head, viewer, f).unwrap().0);
             assert!(at.dist(head) > 0.6 && at.dist(head) < 2.4 && at.dist(camera) < camera.dist(head), "{dist}");
             assert!((0.8..2.2).contains(&at.z), "{dist}: {}", at.z);
@@ -838,7 +881,7 @@ mod tests {
     fn the_photo_screen_names_its_buttons() {
         let now = pose::Choice { base: (0, 2), emote: None, still: true };
         let v = view("Rosie", false, None, now, true);
-        assert_eq!(v.prompts.iter().map(|p| p.pad).collect::<Vec<_>>(), ["LS", "LB RB", "RT", "LT", "A", "B"]);
+        assert_eq!(v.prompts.iter().map(|p| p.pad).collect::<Vec<_>>(), ["LS", fitting_panel::DPAD, "LB RB", "RT", "LT", "A", "B"]);
         assert!(v.title.is_empty(), "nothing over her");
         let v = view("Rosie", false, Some((0, 0)), now, true);
         assert_eq!(v.prompts.iter().map(|p| p.pad).collect::<Vec<_>>(), ["RT", "X", "Y", "A", "B"]);
@@ -864,14 +907,14 @@ mod tests {
 
     #[test]
     fn framing_stays_in_range() {
-        let mut f = Framing { angle: 3.0, dist: 1.0 };
+        let mut f = Framing { angle: 3.0, dist: 1.0, height: 0.0 };
         for _ in 0..400 {
-            f = turned(f, 1.0, 1.0, 0.05);
+            f = turned(f, &Input { turn: 1.0, zoom: 1.0, ..Input::default() }, 0.05);
             assert!(f.angle.abs() <= std::f32::consts::PI + 1e-3);
         }
         assert_eq!(f.dist, DIST.0);
         for _ in 0..400 {
-            f = turned(f, 0.0, -1.0, 0.05);
+            f = turned(f, &Input { zoom: -1.0, ..Input::default() }, 0.05);
         }
         assert_eq!(f.dist, DIST.1);
     }

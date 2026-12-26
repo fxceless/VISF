@@ -2498,7 +2498,7 @@ fn scrolled(cur: usize, len: usize, down: bool) -> usize {
     if down { cur.saturating_sub(1) } else { (cur + 1).min(len - 1) }
 }
 
-/// D-pad, left stick, arrow keys (held: keeps going) or mouse wheel on the Strangers cards.
+/// D-pad, arrow keys (held: keeps going) or mouse wheel on the Strangers cards. The left stick only walks.
 pub fn scroll_strangers(up: bool, down: bool, wheel_up: bool, wheel_down: bool, now: u64) {
     static NEXT_MS: AtomicU64 = AtomicU64::new(0);
     if up == down {

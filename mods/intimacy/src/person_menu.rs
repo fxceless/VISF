@@ -89,6 +89,11 @@ pub fn owns_input() -> bool {
     PHASE.load(Ordering::Acquire) != CLOSED
 }
 
+/// Opened from a card in the app: the phone is out and the left stick walks.
+pub fn is_on_phone() -> bool {
+    owns_input() && MENU.lock().is_ok_and(|m| m.as_ref().is_some_and(|m| !m.here))
+}
+
 /// The prompt has R3 / O now.
 pub fn is_offered() -> bool {
     OFFERED.load(Ordering::Acquire)

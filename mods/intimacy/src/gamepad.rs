@@ -375,15 +375,15 @@ mod tests {
         Some(XInputGamepad { buttons: buttons as u16, ..Default::default() })
     }
 
-    /// LB is held. RB in milliseconds, down and up, as XInput and then as the title's pad had it.
-    fn camera_changes(xinput: &[(u64, u64)], title: &[(u64, u64)], every: u64) -> usize {
-        let at = |v: &[(u64, u64)], t| with(BTN_LB | if v.iter().any(|p| (p.0..p.1).contains(&t)) { BTN_RB } else { 0 });
+    /// LB is held. `button` in milliseconds, down and up, as XInput and then as the title's pad had it.
+    fn changes(button: u32, xinput: &[(u64, u64)], title: &[(u64, u64)], every: u64) -> usize {
+        let at = |v: &[(u64, u64)], t| with(BTN_LB | if v.iter().any(|p| (p.0..p.1).contains(&t)) { button } else { 0 });
         let mut pad = PadState::new();
         (0..3_000)
             .step_by(every as usize)
             .filter(|&t| {
                 pad.take(at(xinput, t), at(title, t), 50_000 + t);
-                pad.bind_pressed_ex(BTN_LB, BTN_RB, BTN_LB | BTN_RB)
+                pad.bind_pressed_ex(BTN_LB, button, BTN_LB | BTN_RB)
             })
             .count()
     }
@@ -393,13 +393,20 @@ mod tests {
         // Recorded in the game: LB held, RB tapped three times, the title up to 100 ms behind.
         let xinput = [(129, 187), (788, 841), (1524, 1587)];
         let title = [(228, 316), (884, 932), (1549, 1628)];
+        for button in [BTN_RB, BTN_A, BTN_B, BTN_X, BTN_Y, BTN_DPAD_UP, BTN_DPAD_DOWN, BTN_DPAD_LEFT, BTN_DPAD_RIGHT] {
+            for every in [4, 8, 16, 33] {
+                assert_eq!(changes(button, &xinput, &title, every), 3, "{button:#x}, {every}");
+            }
+        }
+        // D-pad left: held for a while with the title 205 ms behind, then a tap that was over 33 ms before it came.
+        let (held, late) = ([(948, 1637), (2716, 2772)], [(1153, 1678), (2805, 2877)]);
         for every in [4, 8, 16, 33] {
-            assert_eq!(camera_changes(&xinput, &title, every), 3, "{every}");
+            assert_eq!(changes(BTN_DPAD_LEFT, &held, &late, every), 2, "{every}");
         }
         // Nothing gets lost: quick taps, a pad only the title knows, a tap XInput wasn't asked in time for.
-        assert_eq!(camera_changes(&[(100, 150), (220, 270), (340, 390)], &[(190, 240), (310, 360), (430, 480)], 8), 3);
-        assert_eq!(camera_changes(&[], &title, 8), 3);
-        assert_eq!(camera_changes(&[(129, 187)], &[(228, 316), (2500, 2560)], 8), 2);
+        assert_eq!(changes(BTN_RB, &[(100, 150), (220, 270), (340, 390)], &[(190, 240), (310, 360), (430, 480)], 8), 3);
+        assert_eq!(changes(BTN_RB, &[], &title, 8), 3);
+        assert_eq!(changes(BTN_RB, &[(129, 187)], &[(228, 316), (2500, 2560)], 8), 2);
     }
 
     #[test]

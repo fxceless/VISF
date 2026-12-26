@@ -394,9 +394,13 @@ const LOOK_LIGHT: [(f32, f32); 3] = [(0.05, 24.7), (0.50, 59.6), (0.95, 106.1)];
 /// How strong the colours are, from 0 to 1, and how much more red than blue there is.
 const LOOK_COLOUR: f32 = 0.50;
 const LOOK_WARMTH: f32 = 1.95;
-/// The most a dark dot is lifted. A picture brighter than that only goes this part of the way.
+/// The most a dark dot is lifted.
 const LOOK_LIFT: f32 = 4.0;
-const LOOK_DIM: f32 = 0.5;
+/// How bright skin is at the most: half of it, and nine tenths of it. Next to black clothes it would come out
+/// far too bright without this.
+const LOOK_SKIN: [(f32, f32); 2] = [(0.50, 64.0), (0.90, 100.0)];
+/// Less of the picture than this in the colour of skin says nothing.
+const SKIN_SHARE: f32 = 0.08;
 
 fn unpack(c: u16) -> [f32; 3] {
     [(c >> 11) as f32 * 255.0 / 31.0, (c >> 5 & 63) as f32 * 255.0 / 63.0, (c & 31) as f32 * 255.0 / 31.0]
@@ -409,6 +413,11 @@ fn pack(p: [f32; 3]) -> u16 {
 
 fn bright(p: [f32; 3]) -> f32 {
     0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]
+}
+
+fn is_skin([r, g, b]: [f32; 3]) -> bool {
+    let (wide, hue) = (r - b, (g - b) / (r - b).max(0.001) * 60.0);
+    r > 20.0 && r >= g && g >= b && (8.0..38.0).contains(&hue) && (0.22..0.72).contains(&(wide / r))
 }
 
 /// What gives one picture that look.
@@ -424,14 +433,18 @@ impl Look {
     fn of(mut seen: Vec<([f32; 3], f32)>) -> Option<Look> {
         seen.sort_by(|a, b| bright(a.0).total_cmp(&bright(b.0)));
         let total: f32 = seen.iter().map(|s| s.1).sum();
-        let at = |share: f32| {
+        let at = |list: &[([f32; 3], f32)], total: f32, share: f32| {
             let mut left = total * share;
-            seen.iter().find(|s| {
+            let there = list.iter().find(|s| {
                 left -= s.1;
                 left <= 0.0
-            })
+            });
+            there.map_or(0.0, |s| bright(s.0))
         };
-        let has: [f32; 3] = LOOK_LIGHT.map(|(share, _)| at(share).map_or(0.0, |s| bright(s.0)));
+        let has: [f32; 3] = LOOK_LIGHT.map(|(share, _)| at(&seen, total, share));
+        let skin: Vec<([f32; 3], f32)> = seen.iter().filter(|s| is_skin(s.0)).copied().collect();
+        let area: f32 = skin.iter().map(|s| s.1).sum();
+        let skin = (area >= total * SKIN_SHARE).then(|| LOOK_SKIN.map(|(share, most)| (at(&skin, area, share), most)));
         if has[2] < 2.0 {
             return None;
         }
@@ -446,14 +459,14 @@ impl Look {
         }
         let colour = (LOOK_COLOUR * lit / colour.max(0.001)).clamp(1.0, 1.3);
         let warmth = (LOOK_WARMTH * sum[2] / sum[0].max(1.0)).max(1.0).powf(0.25).min(1.15);
-        if has.iter().zip(LOOK_LIGHT).all(|(h, l)| (h - l.1).abs() < 3.0) && colour < 1.04 && warmth < 1.02 {
+        let fair = skin.is_none_or(|s| s.iter().all(|&(is, most)| is <= most));
+        if fair && has.iter().zip(LOOK_LIGHT).all(|(h, l)| (h - l.1).abs() < 3.0) && colour < 1.04 && warmth < 1.02 {
             return None;
         }
         // The points the new brightness goes through, each higher than the one before.
         let (mut x, mut y) = ([0.0f32; 5], [0.0f32; 5]);
         for i in 0..3 {
-            let wanted = LOOK_LIGHT[i].1.min(has[i] * LOOK_LIFT + 2.0);
-            let to = if wanted < has[i] { has[i] + (wanted - has[i]) * LOOK_DIM } else { wanted };
+            let to = LOOK_LIGHT[i].1.min(has[i] * LOOK_LIFT + 2.0);
             (x[i + 1], y[i + 1]) = (has[i].max(x[i] + 2.0), to.max(y[i] + 1.0));
         }
         x[4] = 256.0;
@@ -469,7 +482,7 @@ impl Look {
                 (a + b) / (a / rise[i - 1] + b / rise[i])
             }
         });
-        let tone = std::array::from_fn(|v| {
+        let mut tone: [f32; 257] = std::array::from_fn(|v| {
             let v = v as f32;
             let i = (0..3).find(|&i| v < x[i + 1]).unwrap_or(3);
             let t = (v - x[i]) / wide[i];
@@ -478,6 +491,11 @@ impl Look {
                 + y[i + 1] * t * t * (3.0 - 2.0 * t)
                 + slope[i + 1] * wide[i] * t * t * (t - 1.0)
         });
+        if let Some(skin) = skin {
+            let less = skin.map(|(is, most)| most / tone[(is as usize).min(256)].max(1.0));
+            let less = less[0].min(less[1]).min(1.0);
+            tone.iter_mut().for_each(|t| *t *= less);
+        }
         Some(Look { tone, colour, warmth: warmth.sqrt() })
     }
 
@@ -617,8 +635,7 @@ mod tests {
             let (b, a) = (light(&dots(&before)), light(&dots(&after)));
             for i in 0..3 {
                 let wanted = LOOK_LIGHT[i].1;
-                // Dark ones all the way, bright ones half of it.
-                let to = if b[i] > wanted { (b[i] + wanted) / 2.0 } else { wanted.min(b[i] * LOOK_LIFT) };
+                let to = wanted.min(b[i] * LOOK_LIFT);
                 assert!((a[i] - to).abs() < 16.0, "{top}, {i}: {b:?} {a:?}");
             }
             assert!(a[0] < a[1] && a[1] < a[2], "{a:?}");
@@ -639,6 +656,20 @@ mod tests {
         assert!(c(0) <= c(2) && after[4] >> 6 == 3);
         assert!(c(8) > c(10) || after[12..16] == [0; 4]);
         assert_eq!(*styled(&[1, 2, 3]), [1, 2, 3]);
+    }
+
+    #[test]
+    fn light_skin_next_to_black_clothes_is_not_burnt_out() {
+        let part = |c: [f32; 3], n: f32| (0..20).map(move |i| (c.map(|v| v * (0.8 + i as f32 * 0.02)), n));
+        let (skin, cloth) = ([150.0, 105.0, 80.0], [14.0, 14.0, 16.0]);
+        assert!(is_skin(skin) && !is_skin(cloth) && !is_skin([90.0, 90.0, 90.0]) && !is_skin([60.0, 90.0, 200.0]));
+        let look = Look::of(part(skin, 6.0).chain(part(cloth, 6.0)).collect()).unwrap();
+        let after = bright(look.give(skin));
+        assert!((50.0..72.0).contains(&after), "{after}");
+        // Dark skin is not made lighter by it, and light things that aren't skin don't count.
+        let dark = [70.0, 45.0, 34.0];
+        let look = Look::of(part(dark, 8.0).chain(part([200.0, 200.0, 200.0], 8.0)).collect()).unwrap();
+        assert!(bright(look.give(dark)) < 72.0);
     }
 
     /// `VISF_TEST_PEOPLE`: the player's list; its pictures are only read. Writes them as the phone shows them.

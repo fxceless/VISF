@@ -1,8 +1,9 @@
 //! Body shape of one person: reads and sets the game's own body controls on her, and keeps the saved
-//! ones on while she is around. Method by KLVS and Z-ROX, through the Modmee character editor (GPL-3.0).
+//! ones on while she is around, and headphones off that she doesn't wear any more. Method by KLVS and Z-ROX, through the Modmee character editor (GPL-3.0).
 
 use crate::rva::{base, entity_handle, is_ped_live, is_valid_ptr, rd};
 use crate::strangers::{BODY_RANGE, Body};
+use crate::undress::{self, Piece};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -93,17 +94,48 @@ struct Kept {
     ped: usize,
     handle: u32,
     body: Body,
+    look: Vec<Piece>,
     next_ms: u64,
+    /// Headphones: when to look again, and how often they had to go lately.
+    ears_ms: u64,
+    ears: u32,
 }
 static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
 static KEEPING: AtomicBool = AtomicBool::new(false);
 
-/// Holds this body on her until she is gone: changing clothes can put the model's own back.
-pub fn keep(ped: usize, handle: u32, body: Body) {
+/// Holds this body on her until she is gone: changing clothes can put the model's own back. The game also
+/// puts a model's own headphones back on after a talk: only the ones in `look` stay.
+pub fn keep(ped: usize, handle: u32, body: Body, look: Vec<Piece>) {
     if let Ok(mut k) = KEPT.lock() {
-        KEEPING.store(!body.is_empty(), Ordering::Release);
-        *k = (!body.is_empty()).then_some(Kept { ped, handle, body, next_ms: 0 });
+        let any = !body.is_empty() || !look.is_empty();
+        KEEPING.store(any, Ordering::Release);
+        *k = any.then_some(Kept { ped, handle, body, look, next_ms: 0, ears_ms: 0, ears: 0 });
     }
+}
+
+/// How long to leave her alone after headphones had to go for the `n`th time in a row, so that it never
+/// goes back and forth all the time.
+fn ears_pause(n: u32) -> u64 {
+    (1_000u64 << n.min(6)).min(60_000)
+}
+
+fn mind_the_ears(x: &mut Kept, now: u64) {
+    if now < x.ears_ms || x.look.is_empty() {
+        return;
+    }
+    x.ears_ms = now + 500;
+    if crate::strangers::is_dressing() || undress::is_outfit_in_use(x.ped) {
+        return;
+    }
+    let (off, on) = crate::dressing::back_on(&undress::worn_pieces(x.ped), &x.look);
+    if off.is_empty() {
+        x.ears = 0;
+        return;
+    }
+    let done = unsafe { undress::apply_contact_outfit_locked(x.ped, &off, &on) };
+    tracing::info!("intimacy/body: the game put headphones {:08x} back on her: off again ({done:?})", off[0].item);
+    x.ears += 1;
+    x.ears_ms = now + ears_pause(x.ears);
 }
 
 pub fn has_script_work() -> bool {
@@ -126,4 +158,5 @@ pub fn pump_script_thread_locked(now: u64) {
         x.next_ms = now + 500;
         set(x.ped, &x.body);
     }
+    mind_the_ears(x, now);
 }

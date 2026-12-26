@@ -331,6 +331,15 @@ fn clear_outfit_locked_ped(ped: usize) {
     for slot in &OUTFIT_LOCKED_PEDS { let _ = slot.compare_exchange(ped, 0, Ordering::AcqRel, Ordering::Acquire); }
 }
 
+/// From now on only the mod changes what somebody wears: the game's own changes are left out, as in a scene.
+pub fn hold_outfit(ped: usize) {
+    add_outfit_locked_ped(ped);
+}
+
+pub fn free_outfit(ped: usize) {
+    clear_outfit_locked_ped(ped);
+}
+
 fn clear_all_outfit_locked_peds() {
     for slot in &OUTFIT_LOCKED_PEDS { slot.store(0, Ordering::Release); }
     BLOCKED_OUTFIT_APPLIES.store(0, Ordering::Relaxed);
