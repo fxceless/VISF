@@ -208,9 +208,66 @@ fn lamp(head: Vec3, viewer: Vec3, f: Framing) -> Option<Vec3> {
     Some(Vec3::new(head.x + dir.x * far, head.y + dir.y * far, at.z + 0.45))
 }
 
+/// The light for a photo: warm and golden to begin with, then the same ones as in the changing room. 0 is the
+/// golden one.
+static PHOTO_LIGHT: AtomicUsize = AtomicUsize::new(0);
+
+fn next_photo_light() {
+    PHOTO_LIGHT.store((PHOTO_LIGHT.load(Ordering::Acquire) + 1) % (LIGHTS.len() + 1), Ordering::Release);
+}
+
+fn photo_light_prompt() -> Prompt {
+    let name = PHOTO_LIGHT.load(Ordering::Acquire).checked_sub(1).map_or("GOLDEN", |i| LIGHTS[i].0);
+    Prompt { text: format!("LIGHT: {name}"), pad: "RT", key: "L" }
+}
+
+/// Three lamps like in a studio, as evening light: a warm one beside the camera, a golden one behind her on
+/// the other side, and a weak one at the camera for the shadows. Where, in which colour, how strong.
+fn golden(head: Vec3, viewer: Vec3, f: Framing) -> Option<[(Vec3, [i32; 3], f32); 3]> {
+    let at = |turn: f32, far: f32, up: f32| {
+        Some(head.add(side(head, viewer, f.angle + turn)?.scale(far)).add(Vec3::new(0.0, 0.0, up)))
+    };
+    Some([
+        (at(0.8, 1.6, 0.25)?, [255, 214, 160], 1.0),
+        (at(0.8 - std::f32::consts::PI, 1.4, 0.45)?, [255, 176, 84], 1.6),
+        (at(-0.25, f.dist.clamp(1.2, 2.4), -0.35)?, [255, 236, 214], 0.35),
+    ])
+}
+
+/// In the sun a lamp for the night can't be seen.
+fn golden_power(hour: Option<u32>, outdoors: bool) -> f32 {
+    match hour {
+        Some(9..=16) if outdoors => 1000.0,
+        Some(7 | 8 | 17 | 18) if outdoors => 200.0,
+        _ => 25.0,
+    }
+}
+
+fn photo_light_locked(ped: usize, viewer: Vec3, f: Framing, anchor: Option<Vec3>) {
+    if let Some(i) = PHOTO_LIGHT.load(Ordering::Acquire).checked_sub(1) {
+        return shine_locked(LIGHTS[i], ped, viewer, f, anchor);
+    }
+    let Some(head) = anchor.or_else(|| head(ped)) else { return };
+    let frame = rva::game_frame();
+    if LIT_FRAME.swap(frame, Ordering::AcqRel) == frame {
+        return;
+    }
+    let power = golden_power(rva::clock_hour(), rva::get_interior_at_coords(head) == 0);
+    for (at, colour, part) in golden(head, viewer, f).into_iter().flatten() {
+        unsafe { rva::draw_light_locked(at, colour, 7.0, power * part) };
+    }
+    static LOGGED: AtomicUsize = AtomicUsize::new(0);
+    if LOGGED.swap(power as usize, Ordering::Relaxed) != power as usize {
+        tracing::info!("intimacy/strangers: golden light, {power}, at {:?}", rva::clock_hour());
+    }
+}
+
 /// Script thread, under the natives lock, as often as it comes: a light burns for one frame only.
 pub fn light_locked(ped: usize, viewer: Vec3, f: Framing, anchor: Option<Vec3>) {
-    let (name, power) = LIGHTS[LIGHT.load(Ordering::Acquire)];
+    shine_locked(LIGHTS[LIGHT.load(Ordering::Acquire)], ped, viewer, f, anchor);
+}
+
+fn shine_locked((name, power): (&str, f32), ped: usize, viewer: Vec3, f: Framing, anchor: Option<Vec3>) {
     let frame = rva::game_frame();
     if power == 0.0 || LIT_FRAME.swap(frame, Ordering::AcqRel) == frame {
         return;
@@ -404,7 +461,11 @@ pub fn tick(now: u64, scene_active: bool, input: &Input) {
         }
         let steps = g.repeat.steps(input.dir, now);
         if input.light {
-            next_light();
+            next_photo_light();
+        }
+        if input.layer && g.posing.is_none() {
+            crate::face::next_photo_face(now);
+            g.moved = now;
         }
         if input.pose {
             g.posing = if g.posing.is_some() { None } else { Some(pose::choice().base) };
@@ -422,7 +483,7 @@ pub fn tick(now: u64, scene_active: bool, input: &Input) {
         (g.walk, g.spin) = if g.posing.is_none() { (input.walk, input.spin) } else { ((0.0, 0.0), 0.0) };
         posing = g.posing;
         moved = if g.walk != (0.0, 0.0) || g.spin != 0.0 { now } else { g.moved };
-        shoot = g.wanted && now.saturating_sub(s.since) >= START_MS;
+        shoot = g.wanted && now.saturating_sub(s.since) >= START_MS && !crate::face::photo_blinks(now);
         if shoot {
             g.since = now;
             PHASE.store(SAVING, Ordering::Release);
@@ -445,14 +506,15 @@ fn view(name: &str, man: bool, posing: Option<pose::At>, now: pose::Choice, pad:
     if let Some(at) = posing {
         let mut v = pose::menu_view(at, man, name, now);
         v.prompts.insert(0, prompt("TAKE PHOTO", "X", "F"));
-        v.prompts.insert(0, light_prompt());
+        v.prompts.insert(0, photo_light_prompt());
         return View { pad, ..v };
     }
     let prompts = vec![
         prompt("CAMERA HEIGHT", "LS", "Z X"),
         prompt("MOVE", fitting_panel::DPAD, "ARROWS"),
         prompt("TURN", "LB RB", "Q E"),
-        light_prompt(),
+        photo_light_prompt(),
+        prompt(&format!("FACE: {}", crate::face::photo_face()), "Y", "R"),
         prompt("POSE", "LT", "T"),
         prompt("TAKE PHOTO", "A", "ENTER"),
         prompt("CANCEL", "B", "BKSP"),
@@ -665,7 +727,9 @@ pub fn pump_script_thread_locked(now: u64) {
         FRAMING => {
             let Some(s) = SESSION.lock().ok().and_then(|s| *s) else { return };
             if same(s.ped) && same(s.player) {
-                light_locked(s.ped.0, s.viewer, s.framing, s.anchor);
+                photo_light_locked(s.ped.0, s.viewer, s.framing, s.anchor);
+                crate::face::photo_person(rva::entity_skeleton(s.ped.0).unwrap_or(0), false, now);
+                crate::quiet::hold_locked([s.ped, s.player]);
             }
             if s.held {
                 walk_locked(&s, now);
@@ -686,12 +750,16 @@ pub fn pump_script_thread_locked(now: u64) {
         }
         SAVING => {
             if let Some(s) = SESSION.lock().ok().and_then(|s| *s).filter(|s| same(s.ped) && same(s.player)) {
-                light_locked(s.ped.0, s.viewer, s.framing, s.anchor);
+                photo_light_locked(s.ped.0, s.viewer, s.framing, s.anchor);
+                crate::face::photo_person(rva::entity_skeleton(s.ped.0).unwrap_or(0), true, now);
+                crate::quiet::hold_locked([s.ped, s.player]);
             }
             let _ = pose::pump_locked(now);
         }
         RELEASE => {
             pose::release_locked();
+            crate::face::photo_over(now);
+            crate::quiet::release_locked();
             if let Ok(mut s) = SESSION.lock() {
                 *s = None;
             }
@@ -753,6 +821,28 @@ mod tests {
         assert!(LIGHTS.iter().all(|l| l.1.is_finite()));
         // The brightest is far over the brightest one for the night.
         assert!(LIGHTS[LIGHTS.len() - 1].1 >= 50.0 * 150.0);
+    }
+
+    #[test]
+    fn a_photo_starts_with_golden_light_from_three_sides() {
+        assert_eq!(photo_light_prompt().text, "LIGHT: GOLDEN");
+        assert_eq!(light_prompt().text, "LIGHT: OFF", "the changing room starts without");
+        let names: Vec<String> = (0..=LIGHTS.len()).map(|_| (photo_light_prompt().text, next_photo_light()).0).collect();
+        assert_eq!(names.len(), 8);
+        assert!(names[1..].iter().zip(LIGHTS).all(|(n, l)| *n == format!("LIGHT: {}", l.0)));
+        assert_eq!(photo_light_prompt().text, "LIGHT: GOLDEN");
+        let (head, viewer) = (Vec3::new(3.0, 4.0, 1.62), Vec3::new(4.0, 6.0, 1.8));
+        for f in [Framing::default(), Framing { angle: 2.5, dist: 3.2, height: 0.2 }] {
+            let camera = frame(head, viewer, f).unwrap().0.sub(head);
+            let to = golden(head, viewer, f).unwrap().map(|l| l.0.sub(head));
+            let front = to.map(|l| l.x * camera.x + l.y * camera.y);
+            assert!(front[0] > 0.0 && front[1] < 0.0 && front[2] > 0.0, "{front:?}");
+            assert!(to.iter().all(|l| (1.0..3.0).contains(&l.len_sq().sqrt())));
+        }
+        assert!(golden_power(Some(13), true) > golden_power(Some(18), true));
+        assert!(golden_power(Some(18), true) > golden_power(Some(23), true));
+        assert_eq!(golden_power(Some(13), false), golden_power(Some(2), true));
+        assert_eq!(golden_power(None, true), golden_power(Some(2), true));
     }
 
     #[test]
@@ -881,7 +971,7 @@ mod tests {
     fn the_photo_screen_names_its_buttons() {
         let now = pose::Choice { base: (0, 2), emote: None, still: true };
         let v = view("Rosie", false, None, now, true);
-        assert_eq!(v.prompts.iter().map(|p| p.pad).collect::<Vec<_>>(), ["LS", fitting_panel::DPAD, "LB RB", "RT", "LT", "A", "B"]);
+        assert_eq!(v.prompts.iter().map(|p| p.pad).collect::<Vec<_>>(), ["LS", fitting_panel::DPAD, "LB RB", "RT", "Y", "LT", "A", "B"]);
         assert!(v.title.is_empty(), "nothing over her");
         let v = view("Rosie", false, Some((0, 0)), now, true);
         assert_eq!(v.prompts.iter().map(|p| p.pad).collect::<Vec<_>>(), ["RT", "X", "Y", "A", "B"]);

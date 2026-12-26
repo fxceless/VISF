@@ -1,6 +1,8 @@
 //! A single Windows Graphics Capture item for the foreground title window.
 //! The item never follows focus. There is no display capture or alternate pixel source.
+use crate::strangers_light::{self, Curve, Grade};
 use crate::strangers_photo::{H, W};
+use std::ops::Range;
 use std::time::{Duration, Instant};
 use windows::{
     Graphics::{
@@ -121,19 +123,6 @@ fn half(b: [u8; 2]) -> f32 {
     }
 }
 
-/// How bright the middle of a picture should be, and her skin at the most, as light: like in one with soft
-/// evening light, the look of all of them. From `KNEE` on light is squeezed in below white.
-const MIDDLE: f32 = 0.050;
-const SKIN: f32 = 0.052;
-const KNEE: f32 = 0.45;
-/// A dark picture only goes this part of the way, and gets this many times the light at the most.
-const NIGHT: f32 = 0.55;
-const FLASH: f32 = 6.0;
-
-fn light(p: [f32; 3]) -> f32 {
-    0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]
-}
-
 /// With HDR on 1 is 80 nits, and normal white is as bright as the player has set it in Windows. Without it is 1.
 fn white(handle: usize) -> f32 {
     use windows_sys::Win32::{Devices::Display::*, Graphics::Gdi::*};
@@ -177,49 +166,21 @@ fn white(handle: usize) -> f32 {
     level().unwrap_or(1.0).clamp(1.0, 12.5)
 }
 
-/// Like a camera: the more light there is on her, the less of it is let in. With HDR the sun is many times
-/// brighter than white, and would all be cut off at white without this. When it is dark there is a flash,
-/// strongest on her and weaker towards the edges. `white`: the light that is normal white.
-fn expose(rgb: &[[f32; 3]], white: f32) -> Vec<[u8; 3]> {
-    let middle: Vec<[f32; 3]> = (H / 8..H * 7 / 8)
-        .flat_map(|y| (W / 4..W * 3 / 4).map(move |x| rgb[y * W + x].map(|v| v / white)))
-        .collect();
-    let is = (middle.iter().map(|&p| light(p).max(0.0005).ln()).sum::<f32>() / middle.len() as f32).exp();
-    let mut open = if is > MIDDLE { MIDDLE / is } else { (MIDDLE / is).powf(NIGHT).min(FLASH) };
-    // Next to black clothes she would get too much light: her skin says how much is enough.
-    let mut skin: Vec<f32> = middle
+/// The picture as the game makes it without HDR, with soft and warm light and her well lit. `white`: the light
+/// that is normal white. `hdr`: the curve when the game is drawing for HDR.
+fn expose(rgb: &[[f32; 3]], white: f32, hdr: Option<&Curve>) -> Vec<[u8; 3]> {
+    let scene: Vec<[f32; 3]> = rgb
         .iter()
-        .filter(|p| crate::strangers_photo::is_skin(p.map(|v| from_linear(v * open) as f32)))
-        .map(|&p| light(p))
+        .map(|&p| hdr.map_or_else(|| strangers_light::from_sdr(p.map(|v| v / white)), |c| strangers_light::from_hdr(c, p)))
         .collect();
-    let on_her = skin.len() * 12 >= middle.len();
-    if on_her {
-        skin.sort_by(f32::total_cmp);
-        open = open.min((SKIN / skin[skin.len() / 2].max(0.0005)).max(if is > MIDDLE { 0.0 } else { 1.0 }));
-    }
-    tracing::info!(
-        "intimacy/strangers: photo light: white {white:.2}, middle {is:.3}, skin {}, let in {open:.3}",
-        if on_her { format!("{:.3}", skin[skin.len() / 2]) } else { "-".into() }
-    );
-    let edge = |i: usize| {
-        let (x, y) = ((i % W) as f32 / W as f32 * 2.0 - 1.0, (i / W) as f32 / H as f32 * 2.0 - 1.0);
-        if open > 1.0 { 1.0 + (open - 1.0) * (1.0 - 0.6 * (x * x + y * y).min(1.0)) } else { open }
+    let seen = |x: Range<usize>, y: Range<usize>| -> Vec<([f32; 3], f32)> {
+        let row = |y: usize| x.clone().step_by(2).map(move |x| y * W + x);
+        y.step_by(2).flat_map(row).map(|i| (scene[i], 1.0)).collect()
     };
-    (0..)
-        .zip(rgb)
-        .map(|(i, p)| {
-            let open = edge(i) / white;
-            let p = p.map(|v| v * open);
-            let top = p[0].max(p[1]).max(p[2]);
-            if top <= KNEE {
-                return p.map(from_linear);
-            }
-            // The same factor for all three keeps the colour; only very bright light turns white.
-            let to = KNEE + (1.0 - KNEE) * (1.0 - (-(top - KNEE) / (1.0 - KNEE)).exp());
-            let pale = ((top - 1.0) / 6.0).clamp(0.0, 0.8);
-            p.map(|v| from_linear(v / top * to * (1.0 - pale) + to * pale))
-        })
-        .collect()
+    let grade = Grade::of(&seen(W / 4..W * 3 / 4, H / 8..H * 7 / 8), &seen(0..W, 0..H), false);
+    tracing::info!("intimacy/strangers: photo light: white {white:.2}, {}, {grade:?}", if hdr.is_some() { "HDR" } else { "SDR" });
+    let Some(grade) = grade else { return vec![[0; 3]; rgb.len()] };
+    scene.into_iter().map(|p| grade.give(p).map(from_linear)).collect()
 }
 
 /// `src`: 8 bits a colour (blue first), or 16-bit floats (`wide`). Gives linear light, 1 is white.
@@ -283,7 +244,11 @@ pub fn capture(target: GameWindow) -> Option<Vec<[u8; 3]>> {
     // With HDR only the float picture has all the light.
     shoot(target.handle, there, DirectXPixelFormat::R16G16B16A16Float)
         .or_else(|| shoot(target.handle, there, DirectXPixelFormat::B8G8R8A8UIntNormalized))
-        .map(|rgb| expose(&rgb, white(target.handle)))
+        .map(|mut rgb| {
+            let (white, hdr) = (white(target.handle), strangers_light::hdr_curve());
+            strangers_light::without_pin(&mut rgb, W, white);
+            expose(&rgb, white, hdr.as_ref())
+        })
 }
 
 fn shoot(handle: usize, there: impl Fn() -> bool, format: DirectXPixelFormat) -> Option<Vec<[f32; 3]>> {
@@ -512,8 +477,8 @@ mod tests {
     }
 
     #[test]
-    fn sun_is_not_cut_off_and_night_stays_night() {
-        // Her on the left, her hair, and light sand on the right. 1 is normal white.
+    fn she_is_well_lit_by_day_and_at_night_and_with_hdr() {
+        // Her on the left, her hair, and light sand on the right: light in the scene.
         let scene = |k: f32| -> Vec<[f32; 3]> {
             let of = |x: usize| {
                 if x < W / 2 { [0.40, 0.24, 0.16] } else if x < W * 5 / 8 { [0.03, 0.02, 0.02] } else { [0.9, 0.85, 0.8] }
@@ -523,18 +488,39 @@ mod tests {
         let row = W * (H / 2);
         let parts = |v: &[[u8; 3]]| [v[row + W * 3 / 8], v[row + W * 9 / 16], v[row + W * 11 / 16]];
         let luma = |p: [u8; 3]| 0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32;
-        let [skin, hair, sand] = parts(&expose(&scene(4.0), 1.0));
-        assert!((50.0..75.0).contains(&luma(skin)) && skin[0] > skin[1] && skin[1] > skin[2], "{skin:?}");
-        assert!(luma(hair) < 25.0 && luma(sand) > luma(skin) + 30.0 && luma(sand) < 200.0, "{hair:?} {sand:?}");
-        // The same picture on a screen where white is three times as bright.
-        let [again, ..] = parts(&expose(&scene(12.0), 3.0));
-        assert!((0..3).all(|c| again[c].abs_diff(skin[c]) < 2), "{again:?} {skin:?}");
-        // At night there is a flash, but it stays darker than by day, and black stays black.
-        let before = scene(0.02);
-        let [dark, dark_hair, _] = parts(&expose(&before, 1.0));
-        assert!(luma(dark) > luma(before[row + W * 3 / 8].map(from_linear)) + 8.0 && luma(dark) < luma(skin), "{dark:?}");
-        assert!(luma(dark_hair) < 12.0, "{dark_hair:?}");
-        assert_eq!(expose(&vec![[0.0; 3]; W * H], 1.0)[row], [0, 0, 0]);
+        // As bright on every screen, in the sun and in the evening.
+        let screens = [Curve::new(0.04, 600.0, 50.0), Curve::new(0.0, 1000.0, 35.0)];
+        for k in [0.05, 0.4, 3.0] {
+            for c in &screens {
+                let seen: Vec<[f32; 3]> = scene(k).iter().map(|&p| c.show(p).map(|v| v / 80.0)).collect();
+                let [skin, hair, sand] = parts(&expose(&seen, 3.0, Some(c)));
+                assert!((66.0..92.0).contains(&luma(skin)) && skin[0] > skin[1] && skin[1] > skin[2], "{k}: {skin:?}");
+                assert!(luma(hair) < 40.0 && luma(sand) > luma(skin) + 25.0 && luma(sand) < 215.0, "{k}: {hair:?} {sand:?}");
+            }
+        }
+        // Without HDR, and where there is next to no light.
+        let [skin, ..] = parts(&expose(&scene(0.5), 1.0, None));
+        assert!((66.0..92.0).contains(&luma(skin)), "{skin:?}");
+        let [night, ..] = parts(&expose(&scene(0.002), 1.0, None));
+        assert!(luma(night) < luma(skin) - 15.0, "{night:?}");
+        assert_eq!(expose(&vec![[0.0; 3]; W * H], 1.0, None)[row], [0, 0, 0]);
+    }
+
+    /// `VISF_LIGHT`: a folder with raw HDR pictures (`*.f32`), goes to `VISF_PANEL_OUT` as they come out.
+    #[test]
+    #[ignore = "needs raw pictures"]
+    fn develop_raw_pictures() {
+        let out = std::env::var("VISF_PANEL_OUT").unwrap();
+        for f in std::fs::read_dir(std::env::var("VISF_LIGHT").unwrap()).unwrap().flatten() {
+            let raw = std::fs::read(f.path()).unwrap();
+            let v: Vec<f32> = raw.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+            let mut rgb: Vec<[f32; 3]> = v.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect();
+            let pins = strangers_light::without_pin(&mut rgb, W, 1.0);
+            let p = crate::strangers_photo::print(expose(&rgb, 3.0, Some(&Curve::new(0.04, 600.0, 50.0))));
+            let name = f.path().file_stem().unwrap().to_string_lossy().into_owned();
+            println!("{name}: {pins} pins");
+            std::fs::write(format!("{out}/portrait-{name}.bc1"), p).unwrap();
+        }
     }
 
     /// `VISF_WINDOW`: a window to take a picture of, nothing is changed in it. Goes to `VISF_PANEL_OUT`.
@@ -545,12 +531,12 @@ mod tests {
         let out = std::env::var("VISF_PANEL_OUT").unwrap();
         let old = shoot(window, || true, DirectXPixelFormat::B8G8R8A8UIntNormalized).unwrap();
         let new = shoot(window, || true, DirectXPixelFormat::R16G16B16A16Float).unwrap();
-        let most = |v: &[[f32; 3]]| v.iter().map(|p| light(*p)).fold(0.0, f32::max);
+        let most = |v: &[[f32; 3]]| v.iter().map(|p| strangers_light::light(*p)).fold(0.0, f32::max);
         println!("white {}, most light: 8 bit {}, float {}", white(window), most(&old), most(&new));
         let raw: Vec<u8> = new.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
         std::fs::write(format!("{out}/light.f32"), raw).unwrap();
         let old = crate::strangers_photo::print(old.into_iter().map(|p| p.map(from_linear)).collect());
-        let new = crate::strangers_photo::print(expose(&new, white(window)));
+        let new = crate::strangers_photo::print(expose(&new, white(window), Some(&Curve::new(0.04, 600.0, 50.0))));
         let list = [("00", old.clone()), ("01", new.clone())];
         for (n, v) in list {
             std::fs::write(format!("{out}/portrait-{n}.bc1"), v).unwrap();

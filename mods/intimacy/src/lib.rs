@@ -53,6 +53,8 @@ mod scene_light;
 mod skeleton;
 mod strangers;
 mod strangers_frame;
+mod strangers_light;
+mod quiet;
 mod strangers_photo;
 mod strangers_studio;
 mod strangers_textures;

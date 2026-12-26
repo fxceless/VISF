@@ -562,6 +562,8 @@ pub const ENTRY_ENTITY_TO_REF16: &[u8] = &[0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0
 
 /// `DRAW_LIGHT_WITH_RANGE` without its own natives lock: position, colour 0..255, range, intensity.
 pub const RVA_DRAW_LIGHT: usize = 0x03C3_4B80;
+/// Read by `GET_CLOCK_HOURS`.
+pub const RVA_CLOCK_HOUR: usize = 0x0AB5_CDD0;
 pub const ENTRY_DRAW_LIGHT: &[u8] =
     &[0x48, 0x83, 0xEC, 0x48, 0xC5, 0xF8, 0x28, 0x11, 0xC5, 0xFA, 0x10, 0x44, 0x24, 0x70];
 /// `GET_PLAYER_INTERACTION_TARGET_ENTITY` without its own natives lock: player, out entity, also what a weapon
@@ -2755,9 +2757,15 @@ pub unsafe fn draw_light_locked(pos: Vec3, rgb: [i32; 3], range: f32, intensity:
     unsafe { f(&at, rgb[0], rgb[1], rgb[2], range, intensity) };
 }
 
+/// The hour of the game's clock (what `GET_CLOCK_HOURS` gives).
+pub fn clock_hour() -> Option<u32> {
+    let b = base();
+    (b != 0).then(|| unsafe { rd::<u32>(b + RVA_CLOCK_HOUR) }).flatten().filter(|h| *h < 24)
+}
+
 /// The code at `rva` starts with `entry`. For functions only one feature needs: that one stays off when the
 /// game is another version, not the whole mod.
-fn starts_with(rva: usize, entry: &[u8], what: &str) -> bool {
+pub fn starts_with(rva: usize, entry: &[u8], what: &str) -> bool {
     let b = base();
     let ok = b != 0 && (0..).zip(entry).all(|(i, &x)| unsafe { rd::<u8>(b + rva + i) } == Some(x));
     if !ok {
@@ -6322,6 +6330,10 @@ mod game_file_tests {
             (RVA_INTERACTION_TARGET, ENTRY_INTERACTION_TARGET),
             (RVA_REF16_TO_ENTITY, ENTRY_REF16_TO_ENTITY),
             (RVA_RUNNING_SCRIPT_ID, ENTRY_RUNNING_SCRIPT_ID),
+            crate::quiet::ENTRIES[0],
+            crate::quiet::ENTRIES[1],
+            crate::quiet::ENTRIES[2],
+            crate::strangers_light::IS_HDR,
         ] {
             assert_eq!(&file[at(rva)..at(rva) + entry.len()], entry, "+{rva:#x}");
         }

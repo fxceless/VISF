@@ -3453,6 +3453,10 @@ pub extern "system" fn hook_expr_process_all(
         }
     }
 
+    if is_valid_ptr(frame_proxy) {
+        unsafe { crate::face::inject_photo_face(frame_proxy, crate::now_ms()) };
+    }
+
     let orig_addr = ORIG_EXPR_PROCESS_ALL.load(Ordering::Acquire);
     if orig_addr != 0 {
         let orig: extern "system" fn(usize, usize, usize, usize, u32, usize) -> usize =

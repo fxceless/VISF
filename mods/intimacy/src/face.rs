@@ -10,7 +10,7 @@
 //! `lucia@moods@layering`), where 74/76 `FacialTranslation` DOF IDs are shared identically across male and female rigs.
 
 use std::f32::consts::TAU;
-use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::audio::{CTX_KISS, CTX_LAUGH_INTIMATE, VocalMood};
 use crate::pack::OralRole;
@@ -581,29 +581,55 @@ pub unsafe fn inject_actor_facial_dofs(frame_proxy: usize, actor_idx: usize, now
     if actor_idx > 1 {
         return 0;
     }
+    let pose = evaluate_actor_pose(actor_idx, now_ms);
+    let hits = unsafe { write_face(frame_proxy, &pose, |_| None) };
+    let Some((ctrl_hits, scalar_hits, num_entries)) = hits else { return 0 };
+    let hit_n = EXPR_ACTOR_HITS[actor_idx].fetch_add(1, Ordering::Relaxed) + 1;
+    let should_log = EXPR_ACTOR_LOG_BUDGET[actor_idx]
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+        .is_ok();
+    if should_log {
+        let mood = CUR_MOOD.load(Ordering::Relaxed);
+        tracing::info!(
+            "intimacy[face] actor{actor_idx} hit={hit_n} mood={mood} entries={num_entries} ctrl={ctrl_hits}/2 dofs={scalar_hits}/{} jaw={:.2} lid={:.2} funnel={:.2}",
+            1 + pose.to_scalars().len() + pose.to_extra_scalars().len(),
+            pose.jaw_y,
+            pose.eye_lid,
+            pose.lip_funnel
+        );
+    }
+    scalar_hits
+}
+
+/// Writes a face into a person's `crFrame`: how many of the controls it has, on and in all. `other` gives
+/// a control another value than the pose has.
+unsafe fn write_face(
+    frame_proxy: usize,
+    pose: &FacePose,
+    other: impl Fn(u32) -> Option<f32>,
+) -> Option<(usize, usize, u32)> {
     let Some(cr_frame) = (unsafe { rd::<usize>(frame_proxy + 0x20) }).filter(|&p| is_valid_ptr(p)) else {
-        return 0;
+        return None;
     };
     // Verified `crFrame` layout (proven live on Stage 2 Oral in `skeleton.rs`):
     // `[cr_frame + 0x00]` = `dof_values`, `[cr_frame + 0x08]` = `desc` (`crFrameData*`).
     let (Some(dof_values), Some(desc)) = (unsafe { rd::<usize>(cr_frame) }, unsafe { rd::<usize>(cr_frame + 0x08) })
     else {
-        return 0;
+        return None;
     };
     if !is_valid_ptr(desc) || !is_valid_ptr(dof_values) {
-        return 0;
+        return None;
     }
     let (Some(entries_ptr), Some(num_entries)) =
         (unsafe { rd::<usize>(desc) }, unsafe { rd::<u32>(desc + 0x30) })
     else {
-        return 0;
+        return None;
     };
     if !is_valid_ptr(entries_ptr) || num_entries == 0 || num_entries > 16_384 {
-        return 0;
+        return None;
     }
 
     let entries = unsafe { std::slice::from_raw_parts(entries_ptr as *const CrFrameDofEntry, num_entries as usize) };
-    let pose = evaluate_actor_pose(actor_idx, now_ms);
 
     let mut ctrl_hits = 0usize;
     let mut scalar_hits = 0usize;
@@ -639,6 +665,7 @@ pub unsafe fn inject_actor_facial_dofs(frame_proxy: usize, actor_idx: usize, now
     let primary = pose.to_scalars();
     let extra = pose.to_extra_scalars();
     for &(id, val) in primary.iter().chain(extra.iter()) {
+        let val = other(id).unwrap_or(val);
         if let Some(e) = find_crframe_dof(entries, TRACK_FACIAL_TRANSLATION, id) {
             if e.format == 4 || e.format == 3 {
                 let ptr = (dof_values + usize::from(e.dword_offset) * 4) as *mut f32;
@@ -647,22 +674,137 @@ pub unsafe fn inject_actor_facial_dofs(frame_proxy: usize, actor_idx: usize, now
             }
         }
     }
+    Some((ctrl_hits, scalar_hits, num_entries))
+}
 
-    let hit_n = EXPR_ACTOR_HITS[actor_idx].fetch_add(1, Ordering::Relaxed) + 1;
-    let should_log = EXPR_ACTOR_LOG_BUDGET[actor_idx]
-        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
-        .is_ok();
-    if should_log {
-        let mood = CUR_MOOD.load(Ordering::Relaxed);
-        tracing::info!(
-            "intimacy[face] actor{actor_idx} hit={hit_n} mood={mood} entries={num_entries} ctrl={ctrl_hits}/2 dofs={scalar_hits}/{} jaw={:.2} lid={:.2} funnel={:.2}",
-            1 + primary.len() + extra.len(),
-            pose.jaw_y,
-            pose.eye_lid,
-            pose.lip_funnel
-        );
+/// The faces to choose from for a new photo. The last one is whatever the game has her do.
+const PHOTO_FACES: [&str; 7] = ["SMILE", "BIG SMILE", "LAUGH", "SMIRK", "WINK", "KISS", "NORMAL"];
+const NORMAL: usize = PHOTO_FACES.len() - 1;
+const PHOTO_FADE_MS: u64 = 350;
+/// Her skeleton while a photo of her is taken, 0 at all other times.
+static PHOTO_SKEL: AtomicUsize = AtomicUsize::new(0);
+/// The chosen face, kept while the game runs, and the one before it.
+static PHOTO_FACE: AtomicUsize = AtomicUsize::new(0);
+static PHOTO_LAST: AtomicUsize = AtomicUsize::new(NORMAL);
+static PHOTO_SINCE: AtomicU64 = AtomicU64::new(0);
+/// When she was let go, 0 before: her face goes back to normal first.
+static PHOTO_OVER: AtomicU64 = AtomicU64::new(0);
+/// The picture is being taken: eyes open, and no shaking.
+static PHOTO_STILL: AtomicBool = AtomicBool::new(false);
+
+const LEFT_LID: u32 = 0x3CAA_0E93;
+const LEFT_SMILE: u32 = 0x922D_157A;
+
+pub fn photo_face() -> &'static str {
+    PHOTO_FACES[PHOTO_FACE.load(Ordering::Acquire)]
+}
+
+pub fn next_photo_face(now: u64) {
+    let last = PHOTO_FACE.load(Ordering::Acquire);
+    PHOTO_LAST.store(last, Ordering::Release);
+    PHOTO_SINCE.store(now, Ordering::Release);
+    PHOTO_FACE.store((last + 1) % PHOTO_FACES.len(), Ordering::Release);
+}
+
+/// A photo of the person with this skeleton is being set up, or taken (`still`).
+pub fn photo_person(skeleton: usize, still: bool, now: u64) {
+    PHOTO_STILL.store(still, Ordering::Release);
+    if PHOTO_SKEL.swap(skeleton, Ordering::AcqRel) != skeleton || PHOTO_OVER.swap(0, Ordering::AcqRel) != 0 {
+        PHOTO_LAST.store(NORMAL, Ordering::Release);
+        PHOTO_SINCE.store(now, Ordering::Release);
+        PHOTO_OVER.store(0, Ordering::Release);
     }
-    scalar_hits
+}
+
+pub fn photo_over(now: u64) {
+    PHOTO_STILL.store(false, Ordering::Release);
+    PHOTO_OVER.store(now.max(1), Ordering::Release);
+}
+
+fn photo_blink(now: u64) -> f32 {
+    natural_blink(now as f32 / 1000.0 % 3600.0, 4.3, 1.1)
+}
+
+/// She is blinking right now, no moment for a photo.
+pub fn photo_blinks(now: u64) -> bool {
+    PHOTO_FACE.load(Ordering::Acquire) != NORMAL && photo_blink(now) > 0.0
+}
+
+/// The face itself, and how far the left eyelid and corner of the mouth are from the right ones.
+fn photo_pose(face: usize, now: u64, still: bool) -> (FacePose, f32, f32) {
+    let smile = |much: f32, cheek: f32, squint: f32| FacePose {
+        lip_smile: much,
+        cheek_lift: cheek,
+        eye_squint: squint,
+        brow_inner: 0.06,
+        mouth_stretch_l: much * 0.3,
+        mouth_stretch_r: much * 0.3,
+        ..FacePose::default()
+    };
+    match PHOTO_FACES[face] {
+        "SMILE" => (smile(0.55, 0.35, 0.18), 0.0, 0.0),
+        "BIG SMILE" => {
+            (FacePose { upper_lip_part: 0.35, lower_lip_part: 0.12, jaw_y: -0.06, ..smile(0.8, 0.5, 0.25) }, 0.0, 0.0)
+        }
+        "LAUGH" => {
+            let shake = if still { 0.0 } else { (now as f32 / 1000.0 % 3600.0 * std::f32::consts::TAU * 4.5).sin() };
+            let laugh = FacePose {
+                upper_lip_part: 0.42,
+                lower_lip_part: 0.25,
+                jaw_y: -0.3 - 0.1 * shake,
+                nose_tension: 0.15,
+                ..smile(0.9, 0.6, 0.42)
+            };
+            (FacePose { brow_inner: 0.15, ..laugh }, 0.0, 0.0)
+        }
+        "SMIRK" => (FacePose { mouth_stretch_r: 0.0, brow_inner: 0.1, ..smile(0.08, 0.15, 0.12) }, 0.0, 0.55),
+        "WINK" => (FacePose { cheek_lift: 0.42, ..smile(0.6, 0.4, 0.2) }, -1.0, 0.0),
+        "KISS" => (
+            FacePose { lip_funnel: 0.55, lip_push: 0.55, lip_pucker: 0.3, eye_squint: 0.1, ..FacePose::default() },
+            0.0,
+            0.0,
+        ),
+        _ => (FacePose::default(), 0.0, 0.0),
+    }
+}
+
+/// Every person's face comes by here on every frame: the one in the photo gets the chosen face.
+pub unsafe fn inject_photo_face(frame_proxy: usize, now: u64) {
+    let skel = PHOTO_SKEL.load(Ordering::Acquire);
+    if skel == 0 || unsafe { rd::<usize>(frame_proxy + 0x08) } != Some(skel) {
+        return;
+    }
+    let since = |t: u64| smoothstep01(now.saturating_sub(t) as f32 / PHOTO_FADE_MS as f32);
+    let over = PHOTO_OVER.load(Ordering::Acquire);
+    let left = if over == 0 { 1.0 } else { 1.0 - since(over) };
+    let (face, last) = (PHOTO_FACE.load(Ordering::Acquire), PHOTO_LAST.load(Ordering::Acquire));
+    let t = since(PHOTO_SINCE.load(Ordering::Acquire));
+    // Once it is all gone the game has her face back.
+    let gone = now.saturating_sub(over) > 2 * PHOTO_FADE_MS;
+    if over != 0 && gone {
+        let _ = PHOTO_SKEL.compare_exchange(skel, 0, Ordering::AcqRel, Ordering::Relaxed);
+        return;
+    }
+    if face == NORMAL && (last == NORMAL || now.saturating_sub(PHOTO_SINCE.load(Ordering::Acquire)) > 2 * PHOTO_FADE_MS) {
+        return;
+    }
+    let still = PHOTO_STILL.load(Ordering::Acquire);
+    let ((a, lid_a, lip_a), (b, lid_b, lip_b)) = (photo_pose(last, now, still), photo_pose(face, now, still));
+    let mix = |a: f32, b: f32| (a + (b - a) * t) * left;
+    let mut pose = FacePose::lerp(FacePose::default(), FacePose::lerp(a, b, t), left);
+    pose.eye_lid = if still { 0.0 } else { -photo_blink(now) * left };
+    let (lid, lip) = ((pose.eye_lid + mix(lid_a, lid_b)).max(-1.0), pose.lip_smile + mix(lip_a, lip_b));
+    let hits = unsafe {
+        write_face(frame_proxy, &pose, |id| match id {
+            LEFT_LID => Some(lid),
+            LEFT_SMILE => Some(lip),
+            _ => None,
+        })
+    };
+    static LOGGED: AtomicUsize = AtomicUsize::new(usize::MAX);
+    if LOGGED.swap(face, Ordering::Relaxed) != face {
+        tracing::info!("intimacy/strangers: photo face {}, controls {hits:?}", PHOTO_FACES[face]);
+    }
 }
 
 #[cfg(test)]
@@ -749,5 +891,30 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), orig_len, "duplicate DOF IDs in facial table");
+    }
+
+    #[test]
+    fn photo_faces_differ_and_stay_in_range() {
+        let all = |face: usize, now: u64, still: bool| -> Vec<f32> {
+            let (p, lid, lip) = photo_pose(face, now, still);
+            let list = p.to_scalars();
+            list.iter().chain(&p.to_extra_scalars()).map(|v| v.1).chain([p.jaw_y, lid, p.lip_smile + lip]).collect()
+        };
+        for face in 0..PHOTO_FACES.len() {
+            for now in (0..2000).step_by(37) {
+                assert!(all(face, now, false).iter().all(|v| (-1.0..=1.0).contains(v)), "{}", PHOTO_FACES[face]);
+                // Nothing moves while the picture is taken.
+                assert_eq!(all(face, now, true), all(face, 0, true));
+            }
+            assert!((0..face).all(|other| all(other, 0, true) != all(face, 0, true)));
+        }
+        assert!(all(NORMAL, 5, false).iter().all(|&v| v == 0.0));
+        // She smiles at first, and the button goes through all of them once.
+        assert_eq!(photo_face(), "SMILE");
+        let seen: Vec<&str> = PHOTO_FACES.iter().map(|_| (photo_face(), next_photo_face(1)).0).collect();
+        assert_eq!(seen, PHOTO_FACES);
+        assert_eq!(photo_face(), "SMILE");
+        // Mostly the eyes are open.
+        assert!((0..60_000).step_by(10).filter(|&t| photo_blink(t) > 0.0).count() < 6000 / 20);
     }
 }

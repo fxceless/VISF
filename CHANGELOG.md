@@ -13,14 +13,16 @@
 - In the changing room **X / F** takes off what she wears in that place, her own clothes too. Underwear is shown without what goes over it, and **Y / R** chooses between wearing it under the skirt, pants or dress and without them. Pants, shorts and skirts replace each other.
 - The body sliders have the names of what they change (breasts bigger, hip width, thigh muscle and so on). All 56 controls have a slider of their own, so "more" and "less" of something can be mixed. The body page shows her without clothes; **X / F** shows them again. Which control is which: SixNG's reading of the game's body shapes, through Modmee (GPL-3.0).
 - **Options**, **Flirt** and **Spend Time** stay on the screen while LT is held on somebody. The game used to hide them for that time.
-- All photos in the Strangers app are shown with the same soft light, contrast and warm colours, so dark ones can be seen on the small screen. The saved photos stay as they are. **Photo Look** in the settings turns it off.
+- New photos get soft, warm evening light with her well lit, and older ones are shown like that too. Saved photos stay as they are, and one that already looks like that is shown unchanged. **Photo Look** in the settings turns it off for older ones.
 - Move and turn people for a new photo: the D-pad (arrow keys) moves them, away from a wall or from you, and **LB / RB** (Q / E) turns them. The camera comes along. They stop at walls, furniture and ledges.
 - **Scene Lights**: 13 lights around you during a scene, low and high on every side, that move with you. They are off at first; **LB + RT** or **G** goes through low, medium, high, very high and off, and the settings have it too.
 - The left stick (Z / X) moves the camera up and down for a new photo and in the changing room.
 - **Wearing Now**, first under Accessories in the changing room, lists everything she has on, her own things too, and **X / F** takes it off.
 - Fixed clothes going on and off again and again in the changing room. The game takes headphones off for some hats and the other way round, and the mod kept putting the older one back. Now the one chosen last stays on, and headphones that were taken off stay off when the game puts a model's own ones back.
-- Light skin next to dark clothes no longer comes out too bright in the photos.
-- Fixed photos taken with HDR on: everything brighter than 80 nits was cut off, so they came out about three times too bright, burnt out in the sun and washed out at night. The mod now reads the HDR picture and the white level set in Windows, and lights the photo for her skin. Photos that are burnt out already have to be taken again.
+- **Face** (Y / R) for a new photo: smile, big smile, laugh, smirk, wink, kiss or normal. She doesn't blink in the picture.
+- A new photo starts with **golden light** from three sides, stronger by day than at night. RT / L goes on to the other lights.
+- Both people are quiet while a photo is set up, so what they say isn't written over it, and the map's pin is painted over.
+- Fixed photos taken with HDR on, which came out far too bright, or dim and flat. The mod takes the HDR picture back through the game's own HDR curve and out through its normal one, so a photo looks as it does without HDR. The game's setting isn't touched. Photos that are burnt out already have to be taken again.
 - One press on an Xbox controller counts once. The title passes the same press on a little later, and a short tap could change the camera or the position twice.
 - Messages wait until a photo is taken, so they are no longer in the picture.
 - A new photo is taken the moment you press the button, and you can go on while it is saved. It used to hide the buttons and wait half a second first, and to ignore a press while she was still turning.

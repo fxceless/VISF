@@ -5,6 +5,7 @@
 use crate::math::Vec3;
 use crate::rva::{self, entity_bone_world_pos, entity_handle, is_ped_live, local_player_ped};
 use crate::strangers_frame::{self, GameWindow};
+use crate::strangers_light::{self, Grade};
 use crate::strangers_studio::{FOV, Framing, clear_framing, frame};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -362,21 +363,6 @@ fn tile(blocks: &[u8]) -> Vec<u8> {
     out
 }
 
-/// How the phone shows the pictures: half of the dots in the middle are darker than this, and half of the skin.
-/// Measured in one with soft evening light, where nothing is black and nothing burnt out.
-const LOOK_MIDDLE: f32 = 59.6;
-const LOOK_SKIN: f32 = 62.6;
-/// A dark picture only goes this part of the way, and gets this much brighter at the most: night stays night.
-const LOOK_NIGHT: f32 = 0.55;
-const LOOK_LIFT: f32 = 2.2;
-/// White where a lot of the picture is burnt out.
-const LOOK_BURNT: f32 = 175.0;
-/// How strong the colours are, from 0 to 1, and how much more red than blue there is.
-const LOOK_COLOUR: f32 = 0.50;
-const LOOK_WARMTH: f32 = 1.95;
-/// Less of the picture than this in the colour of skin says nothing.
-const SKIN_SHARE: f32 = 0.08;
-
 fn unpack(c: u16) -> [f32; 3] {
     [(c >> 11) as f32 * 255.0 / 31.0, (c >> 5 & 63) as f32 * 255.0 / 63.0, (c & 31) as f32 * 255.0 / 31.0]
 }
@@ -386,84 +372,13 @@ fn pack(p: [f32; 3]) -> u16 {
     q(p[0], 31.0) << 11 | q(p[1], 63.0) << 5 | q(p[2], 31.0)
 }
 
-fn bright(p: [f32; 3]) -> f32 {
-    0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]
-}
-
 pub fn is_skin([r, g, b]: [f32; 3]) -> bool {
     let (wide, hue) = (r - b, (g - b) / (r - b).max(0.001) * 60.0);
     r > 20.0 && r >= g && g >= b && (8.0..38.0).contains(&hue) && (0.22..0.72).contains(&(wide / r))
 }
 
-/// What gives one picture that look.
-struct Look {
-    /// New brightness for each old one.
-    tone: [f32; 257],
-    colour: f32,
-    warmth: f32,
-}
-
-impl Look {
-    /// `seen`: colours and how many dots have them. `None` when it looks like that already, or is all black.
-    fn of(mut seen: Vec<([f32; 3], f32)>) -> Option<Look> {
-        seen.sort_by(|a, b| bright(a.0).total_cmp(&bright(b.0)));
-        let total: f32 = seen.iter().map(|s| s.1).sum();
-        let at = |list: &[([f32; 3], f32)], total: f32, share: f32| {
-            let mut left = total * share;
-            let there = list.iter().find(|s| {
-                left -= s.1;
-                left <= 0.0
-            });
-            there.map_or(0.0, |s| bright(s.0))
-        };
-        let skin: Vec<([f32; 3], f32)> = seen.iter().filter(|s| is_skin(s.0)).copied().collect();
-        let area: f32 = skin.iter().map(|s| s.1).sum();
-        if at(&seen, total, 0.95) < 2.0 {
-            return None;
-        }
-        // Skin counts when there is enough of it: next to black clothes it would come out far too bright.
-        let (is, wanted) =
-            if area >= total * SKIN_SHARE { (at(&skin, area, 0.5), LOOK_SKIN) } else { (at(&seen, total, 0.5), LOOK_MIDDLE) };
-        let is = is.clamp(1.0, 250.0);
-        let wanted = if is < wanted { is * (wanted / is).powf(LOOK_NIGHT) } else { wanted };
-        let burnt = seen.iter().filter(|s| s.0.iter().all(|&v| v > 235.0)).map(|s| s.1).sum::<f32>() / total;
-        let white = 255.0 - (255.0 - LOOK_BURNT) * (burnt / 0.15).min(1.0);
-        let gain = (wanted * (255.0 - is) / (is * (white - wanted))).min(LOOK_LIFT);
-        let (mut colour, mut lit) = (0.0, 0.0);
-        let mut sum = [0.0f32; 3];
-        for &(c, n) in &seen {
-            let (top, low) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
-            if top > 30.0 {
-                (colour, lit) = (colour + (top - low) / top * n, lit + n);
-            }
-            (0..3).for_each(|i| sum[i] += c[i] * n);
-        }
-        let colour = (LOOK_COLOUR * lit / colour.max(0.001)).clamp(1.0, 1.3);
-        let warmth = (LOOK_WARMTH * sum[2] / sum[0].max(1.0)).max(1.0).powf(0.25).min(1.15);
-        if (gain - 1.0).abs() < 0.06 && white > 250.0 && colour < 1.04 && warmth < 1.02 {
-            return None;
-        }
-        // More or less light: black stays black, white stays white, and there is no grey over it.
-        let tone = std::array::from_fn(|v| {
-            let v = v.min(255) as f32;
-            white * gain * v / (255.0 - v + gain * v)
-        });
-        Some(Look { tone, colour, warmth: warmth.sqrt() })
-    }
-
-    fn give(&self, c: [f32; 3]) -> [f32; 3] {
-        let old = bright(c).clamp(0.0, 255.0);
-        let i = old as usize;
-        let new = self.tone[i] + (self.tone[i + 1] - self.tone[i]) * old.fract();
-        // The same factor for all three keeps the colour of the skin.
-        let c = c.map(|v| v * (new / old.max(1.0)));
-        let grey = bright(c);
-        let [r, g, b] = c.map(|v| grey + (v - grey) * self.colour);
-        [r * self.warmth, g, b / self.warmth].map(|v| v.clamp(0.0, 255.0))
-    }
-}
-
-/// A stored picture as the phone shows it: all of them with the same soft light, contrast and warm colours.
+/// A stored picture as the phone shows it: older ones get the soft, warm light new ones are saved with. What
+/// has it already stays exactly as it is.
 /// Only the two colours of every block change.
 pub fn styled(stored: &[u8]) -> Box<[u8]> {
     let mut out: Box<[u8]> = stored.into();
@@ -474,27 +389,32 @@ pub fn styled(stored: &[u8]) -> Box<[u8]> {
         let c = |i: usize| u16::from_le_bytes([stored[o + i], stored[o + i + 1]]);
         (c(0), c(2), u32::from_le_bytes([stored[o + 4], stored[o + 5], stored[o + 6], stored[o + 7]]))
     };
-    // Where she stands, a quarter of the blocks: the colours with the number of dots that have them.
-    let mut seen: Vec<([f32; 3], f32)> = Vec::new();
-    for y in (H / 32..H * 7 / 32).step_by(2) {
-        for x in (W / 16..W * 3 / 16).step_by(2) {
+    let scene = |c: [f32; 3]| strangers_light::from_sdr(c.map(strangers_light::uncode));
+    // Some of the blocks, and where she stands: the light with the number of dots that have it.
+    let (mut middle, mut all) = (Vec::new(), Vec::new());
+    for y in (0..H / 4).step_by(2) {
+        for x in (0..W / 4).step_by(2) {
             let (a, b, dots) = block(tiled_offset(x, y));
             let (ca, cb) = (unpack(a), unpack(b));
             let mix = |t: f32| std::array::from_fn(|i| ca[i] + (cb[i] - ca[i]) * t);
             let four = a > b;
             let colours = [ca, cb, mix(if four { 1.0 / 3.0 } else { 0.5 }), if four { mix(2.0 / 3.0) } else { [0.0; 3] }];
+            let her = (H / 32..H * 7 / 32).contains(&y) && (W / 16..W * 3 / 16).contains(&x);
             for (i, c) in (0u32..).zip(colours) {
                 let n = (0..16).filter(|d| dots >> (d * 2) & 3 == i).count();
                 if n > 0 {
-                    seen.push((c, n as f32));
+                    let s = (scene(c), n as f32);
+                    all.push(s);
+                    middle.extend(her.then_some(s));
                 }
             }
         }
     }
-    let Some(look) = Look::of(seen) else { return out };
+    let Some(grade) = Grade::of(&middle, &all, true) else { return out };
+    let give = |c: u16| pack(grade.give(scene(unpack(c))).map(strangers_light::code));
     for o in (0..RAW_LEN).step_by(8) {
         let (a, b, mut dots) = block(o);
-        let (mut na, mut nb) = (pack(look.give(unpack(a))), pack(look.give(unpack(b))));
+        let (mut na, mut nb) = (give(a), give(b));
         // Which of the two is larger is also the block's kind, so it has to stay that way.
         if a > b {
             if na < nb {
@@ -561,6 +481,10 @@ mod tests {
         out
     }
 
+    fn bright(p: [f32; 3]) -> f32 {
+        0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]
+    }
+
     #[test]
     fn phone_gives_every_picture_the_same_light_and_keeps_every_block_as_it_is() {
         let light = |v: &[[f32; 3]], share: f32| {
@@ -568,31 +492,29 @@ mod tests {
             l.sort_by(f32::total_cmp);
             l[((l.len() - 1) as f32 * share) as usize]
         };
-        // A night picture with a soft gradient, one in the evening, and one like a day at the beach.
+        // Skin with a soft gradient: at night, in the evening under a street light, and in the sun.
         let picture = |top: usize| -> Vec<u8> {
             let rgb: Vec<[u8; 3]> = (0..W * H)
                 .map(|i| {
-                    let v = (top / 8 + (i / W) * top / H + (i / W % 7) * top / 60) as u8;
+                    let v = (top / 3 + (i / W) * top * 2 / 3 / H + (i / W % 7) * top / 60) as u8;
                     [v, v / 5 * 3, v / 2]
                 })
                 .collect();
             tile(&encode_bc1(&rgb))
         };
-        for top in [30, 60, 110, 230] {
+        for top in [45, 120, 150, 230] {
             let before = picture(top);
             let after = styled(&before);
             assert_eq!(after.len(), before.len());
-            let (b, a) = (dots(&before), dots(&after));
-            let (was, is) = (light(&b, 0.5), light(&a, 0.5));
-            if was > LOOK_SKIN {
-                assert!((is - LOOK_SKIN).abs() < 12.0, "{top}: {was} {is}");
-            } else {
-                assert!(is >= was - 2.0 && is < LOOK_SKIN + 6.0, "{top}: {was} {is}");
-            }
-            // No grey over it: light and dark are as far apart as before.
-            let apart = |v: &[[f32; 3]]| light(v, 0.95) / light(v, 0.05).max(1.0);
-            assert!(apart(&a) > apart(&b) * 0.75, "{top}: {} {}", apart(&b), apart(&a));
+            let (was, is) = (light(&dots(&before), 0.5), light(&dots(&after), 0.5));
+            assert!((57.0..92.0).contains(&is), "{top}: {was} {is}");
+            // Twice is the same as once, as for a photo that was saved like that.
+            let again = light(&dots(&styled(&after)), 0.5);
+            assert!((again - is).abs() < 3.0, "{top}: {is} {again}");
         }
+        // The one the look is taken from isn't touched.
+        let evening = picture(120);
+        assert_eq!(*styled(&evening), *evening);
         let black = vec![0u8; RAW_LEN];
         assert_eq!(*styled(&black), *black);
         // A see-through dot stays one, and two colours that become one stay what they were.
@@ -607,17 +529,9 @@ mod tests {
     }
 
     #[test]
-    fn light_skin_next_to_black_clothes_is_not_burnt_out() {
-        let part = |c: [f32; 3], n: f32| (0..20).map(move |i| (c.map(|v| v * (0.8 + i as f32 * 0.02)), n));
-        let (skin, cloth) = ([150.0, 105.0, 80.0], [14.0, 14.0, 16.0]);
-        assert!(is_skin(skin) && !is_skin(cloth) && !is_skin([90.0, 90.0, 90.0]) && !is_skin([60.0, 90.0, 200.0]));
-        let look = Look::of(part(skin, 6.0).chain(part(cloth, 6.0)).collect()).unwrap();
-        let after = bright(look.give(skin));
-        assert!((50.0..72.0).contains(&after), "{after}");
-        // Dark skin is not made lighter by it, and light things that aren't skin don't count.
-        let dark = [70.0, 45.0, 34.0];
-        let look = Look::of(part(dark, 8.0).chain(part([200.0, 200.0, 200.0], 8.0)).collect()).unwrap();
-        assert!(bright(look.give(dark)) < 72.0);
+    fn skin_is_told_from_the_rest() {
+        assert!(is_skin([150.0, 105.0, 80.0]) && is_skin([70.0, 45.0, 34.0]));
+        assert!(!is_skin([14.0, 14.0, 16.0]) && !is_skin([90.0, 90.0, 90.0]) && !is_skin([60.0, 90.0, 200.0]));
     }
 
     /// `VISF_TEST_PEOPLE`: the player's list; its pictures are only read. Writes them as the phone shows them.
