@@ -15,7 +15,8 @@
 - **Options**, **Flirt** and **Spend Time** stay on the screen while LT is held on somebody. The game used to hide them for that time.
 - All photos in the Strangers app are shown with the same soft light, contrast and warm colours, so dark ones can be seen on the small screen. The saved photos stay as they are. **Photo Look** in the settings turns it off.
 - Move and turn people for a new photo: the left stick (arrow keys) moves them, away from a wall or from you, and **LB / RB** (Q / E) turns them. The camera comes along. They stop at walls, furniture and ledges.
-- **Scene Lights**: 13 lights around you during a scene, low and high on every side, that move with you. **LB + RT** or **G** goes through off, low, medium, high and very high; the settings have it too.
+- **Scene Lights**: 13 lights around you during a scene, low and high on every side, that move with you. They are off at first; **LB + RT** or **G** goes through low, medium, high, very high and off, and the settings have it too.
+- One press on an Xbox controller counts once. The title passes the same press on a little later, and a short tap could change the camera or the position twice.
 - Messages wait until a photo is taken, so they are no longer in the picture.
 - A new photo is taken the moment you press the button, and you can go on while it is saved. It used to hide the buttons and wait half a second first, and to ignore a press while she was still turning.
 - Holding Shift while typing a new name always gives a capital letter. At the start of a word it used to give a small one.

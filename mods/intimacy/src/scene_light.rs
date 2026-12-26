@@ -1,6 +1,7 @@
 //! Lights around the people in a scene, so that it can be seen in the dark too: low, at the middle and high
 //! on all sides, and one from above. They go where the people go.
 
+use crate::gamepad::{BTN_LB, BTN_RB, BTN_RT, PadState};
 use crate::math::{Vec3, joaat32};
 use crate::rva::{self, entity_bone_world_pos, is_ped_live};
 use crate::strangers_studio::follow;
@@ -18,7 +19,8 @@ const RANGE: f32 = 6.0;
 const COUNT: usize = 13;
 const BONES: [&str; 6] = ["SKEL_Head", "SKEL_Pelvis", "SKEL_L_Hand", "SKEL_R_Hand", "SKEL_L_Foot", "SKEL_R_Foot"];
 
-static LEVEL: AtomicUsize = AtomicUsize::new(3);
+/// Off until the player wants them.
+static LEVEL: AtomicUsize = AtomicUsize::new(0);
 /// The lowest and the highest point of the people, both at their middle, and when that was.
 static LAST: Mutex<Option<(Vec3, Vec3, u64)>> = Mutex::new(None);
 
@@ -32,6 +34,12 @@ pub fn level() -> usize {
 
 pub fn set_level(i: usize) {
     LEVEL.store(i.min(LEVELS.len() - 1), Ordering::Relaxed);
+}
+
+/// RT goes down while LB is held. `PadState::pressed` never says so: it leaves out everything with LB or RB.
+/// RT held for the zoom before LB comes doesn't count.
+pub fn asked(pad: &PadState) -> bool {
+    pad.held(BTN_LB) && pad.bind_pressed_ex(0, BTN_RT, BTN_RB)
 }
 
 /// The next level, and its name.
@@ -137,12 +145,24 @@ mod tests {
     }
 
     #[test]
+    fn lb_and_rt_change_the_lights_and_nothing_else_does() {
+        let asked = |before, now| super::asked(&PadState::from_masks(before, now));
+        assert!(asked(BTN_LB, BTN_LB | BTN_RT));
+        assert!(asked(0, BTN_LB | BTN_RT), "both in the same frame");
+        assert!(!asked(BTN_LB | BTN_RT, BTN_LB | BTN_RT), "once for each press");
+        assert!(!asked(0, BTN_RT), "zoom");
+        assert!(!asked(BTN_RT, BTN_LB | BTN_RT), "still zooming");
+        assert!(!asked(0, BTN_LB));
+        assert!(!asked(BTN_LB | BTN_RB, BTN_LB | BTN_RB | BTN_RT), "camera button");
+    }
+
+    #[test]
     fn the_button_goes_through_all_levels() {
         assert!(LEVELS.windows(2).all(|w| w[0].1 < w[1].1));
-        let start = level();
+        assert_eq!(level(), 0, "off at first");
         let names: Vec<_> = (0..LEVELS.len()).map(|_| next()).collect();
-        assert_eq!(names, ["Very High", "Off", "Low", "Medium", "High"]);
-        assert_eq!(level(), start);
+        assert_eq!(names, ["Low", "Medium", "High", "Very High", "Off"]);
+        assert_eq!(level(), 0);
         assert_eq!(labels().len(), LEVELS.len());
     }
 }

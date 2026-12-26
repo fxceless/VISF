@@ -2225,9 +2225,7 @@ fn tick_frame() {
         scene_toast("CAMERA", &lbl, 2.5);
         tracing::info!("intimacy: camera -> {lbl}");
     }
-    if (pad.pressed(gamepad::BTN_RT) && pad.held(gamepad::BTN_LB) && !pad.held(gamepad::BTN_RB))
-        || keys.pressed(b'G' as i32)
-    {
+    if scene_light::asked(&pad) || keys.pressed(b'G' as i32) {
         let name = scene_light::next();
         scene_toast("LIGHTS", name, 2.0);
         tracing::info!("intimacy: scene lights -> {name}");
@@ -2747,7 +2745,7 @@ fn register_switches() {
         group: "Intimacy",
         key: "intimacy.scene_lights",
         label: "Scene Lights",
-        help: "13 lights around you during a scene, low and high on every side. They move with you. LB+RT or G changes them while a scene runs.",
+        help: "13 lights around you during a scene, low and high on every side. They move with you. Off at first; LB+RT or G changes them while a scene runs.",
         values: scene_light::labels,
         get: scene_light::level,
         set: scene_light::set_level,

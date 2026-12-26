@@ -59,7 +59,7 @@ Thanks to [mxft](https://github.com/mxft) for [#124](https://github.com/fxceless
 
 **Movable cameras** — During a scene, tap **LB + RB** or **F6** to cycle to either POV or Cinematic Close-Up. Release the bumpers, then look around with the **right stick** and zoom with **LT / RT**. On PC, use the mouse and scroll wheel.
 
-**Scene Lights** — 13 lights around you, low and high on every side, move with the scene, so you can see in the dark. **LB + RT** or **G** goes through off, low, medium, high and very high.
+**Scene Lights** — 13 lights around you, low and high on every side, move with the scene, so you can see in the dark. They are off at first: **LB + RT** or **G** goes through low, medium, high, very high and off.
 
 **Free Scene Movement** is off by default. Enable it under **Pause → Mod Settings → Intimacy** to move the whole scene through walls, furniture and floors. With **Whole Scene** selected, press **RB + left stick click** or **Numpad 5** to reset.
 

@@ -101,11 +101,36 @@ pub(crate) fn merge_gamepads(a: XInputGamepad, b: XInputGamepad) -> XInputGamepa
     }
 }
 
+/// How long after XInput showed a button the title's own copy of the same press may still come in. It is
+/// often 15 ms late and was seen 100 ms late: after a short tap was over, so that one tap counted twice.
+const ECHO_MS: u64 = 1_000;
+
+/// When XInput last showed each button, triggers included.
+struct Shown([u64; 18]);
+
+impl Shown {
+    /// What XInput shows, or has shown just now: the title's pad having it too is no news. A pad that XInput
+    /// doesn't know (DualSense) and a tap that was over before XInput was asked are not in here.
+    fn echo(&mut self, xinput: u32, now: u64) -> u32 {
+        let mut echo = 0u32;
+        for (i, at) in self.0.iter_mut().enumerate() {
+            if xinput & (1 << i) != 0 {
+                *at = now.max(1);
+            }
+            if *at != 0 && now.saturating_sub(*at) < ECHO_MS {
+                echo |= 1 << i;
+            }
+        }
+        echo
+    }
+}
+
 pub struct PadState {
     prev_mask: u32,
     cur_mask: u32,
     cur: XInputGamepad,
     connected: bool,
+    shown: Shown,
 }
 
 impl PadState {
@@ -123,6 +148,7 @@ impl PadState {
                 thumb_ry: 0,
             },
             connected: false,
+            shown: Shown([0; 18]),
         }
     }
 
@@ -141,7 +167,6 @@ impl PadState {
     /// Polls XInput controllers `0..4` and merges the title's live `ioPad` (DualSense / DualShock
     /// over HID) unless `suppress_iopad` is active for foreground KB+M play.
     pub fn poll(&mut self, suppress_iopad: bool, foreground: bool) {
-        self.prev_mask = self.cur_mask;
         let mut merged: Option<XInputGamepad> = None;
         if let Some(f) = get_fn() {
             for idx in 0..4u32 {
@@ -155,9 +180,27 @@ impl PadState {
                 }
             }
         }
-        if suppress_iopad {
+        let title = if suppress_iopad {
             crate::dualsense::drain_latched_edges();
-        } else if let Some(ds_gp) = crate::dualsense::read_iopad_gamepad(foreground) {
+            None
+        } else {
+            crate::dualsense::read_iopad_gamepad(foreground)
+        };
+        self.take(merged, title, crate::now_ms());
+    }
+
+    fn take(&mut self, xinput: Option<XInputGamepad>, title: Option<XInputGamepad>, now: u64) {
+        self.prev_mask = self.cur_mask;
+        let shown = xinput.map_or(0, |gp| Self::compute_mask(&gp));
+        let echo = self.shown.echo(shown, now);
+        let title = title.map(|gp| XInputGamepad {
+            buttons: gp.buttons & !(echo as u16),
+            left_trigger: if echo & BTN_LT != 0 { 0 } else { gp.left_trigger },
+            right_trigger: if echo & BTN_RT != 0 { 0 } else { gp.right_trigger },
+            ..gp
+        });
+        let mut merged = xinput;
+        if let Some(ds_gp) = title {
             merged = Some(match merged {
                 Some(cur) => merge_gamepads(cur, ds_gp),
                 None => ds_gp,
@@ -259,6 +302,7 @@ impl PadState {
             cur_mask,
             cur: XInputGamepad::default(),
             connected: true,
+            shown: Shown([0; 18]),
         }
     }
 
@@ -323,7 +367,53 @@ mod tests {
             cur_mask,
             cur: XInputGamepad::default(),
             connected: true,
+            shown: Shown([0; 18]),
         }
+    }
+
+    fn with(buttons: u32) -> Option<XInputGamepad> {
+        Some(XInputGamepad { buttons: buttons as u16, ..Default::default() })
+    }
+
+    /// LB is held. RB in milliseconds, down and up, as XInput and then as the title's pad had it.
+    fn camera_changes(xinput: &[(u64, u64)], title: &[(u64, u64)], every: u64) -> usize {
+        let at = |v: &[(u64, u64)], t| with(BTN_LB | if v.iter().any(|p| (p.0..p.1).contains(&t)) { BTN_RB } else { 0 });
+        let mut pad = PadState::new();
+        (0..3_000)
+            .step_by(every as usize)
+            .filter(|&t| {
+                pad.take(at(xinput, t), at(title, t), 50_000 + t);
+                pad.bind_pressed_ex(BTN_LB, BTN_RB, BTN_LB | BTN_RB)
+            })
+            .count()
+    }
+
+    #[test]
+    fn one_tap_counts_once_however_late_the_title_has_it() {
+        // Recorded in the game: LB held, RB tapped three times, the title up to 100 ms behind.
+        let xinput = [(129, 187), (788, 841), (1524, 1587)];
+        let title = [(228, 316), (884, 932), (1549, 1628)];
+        for every in [4, 8, 16, 33] {
+            assert_eq!(camera_changes(&xinput, &title, every), 3, "{every}");
+        }
+        // Nothing gets lost: quick taps, a pad only the title knows, a tap XInput wasn't asked in time for.
+        assert_eq!(camera_changes(&[(100, 150), (220, 270), (340, 390)], &[(190, 240), (310, 360), (430, 480)], 8), 3);
+        assert_eq!(camera_changes(&[], &title, 8), 3);
+        assert_eq!(camera_changes(&[(129, 187)], &[(228, 316), (2500, 2560)], 8), 2);
+    }
+
+    #[test]
+    fn a_late_trigger_is_no_second_press_either() {
+        let rt = |v| Some(XInputGamepad { right_trigger: v, ..Default::default() });
+        let mut pad = PadState::new();
+        let mut presses = 0;
+        for (t, x, title) in [(0, 0, 0), (16, 200, 0), (32, 200, 0), (48, 0, 0), (64, 0, 200), (80, 0, 200), (96, 0, 0)] {
+            pad.take(rt(x), rt(title), 9_000 + t);
+            presses += usize::from(pad.pressed(BTN_RT));
+        }
+        assert_eq!(presses, 1);
+        pad.take(None, rt(200), 20_000);
+        assert!(pad.pressed(BTN_RT), "only the title has this pad");
     }
 
     #[test]
