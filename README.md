@@ -59,6 +59,10 @@ Thanks to [mxft](https://github.com/mxft) for [#124](https://github.com/fxceless
 
 **Movable cameras** — During a scene, tap **LB + RB** or **F6** to cycle to either POV or Cinematic Close-Up. Release the bumpers, then look around with the **right stick** and zoom with **LT / RT**. On PC, use the mouse and scroll wheel.
 
+**Scene Lights** — 13 lights around you, low and high on every side, move with the scene, so you can see in the dark. They are off at first: **LB + RT** or **G** goes through low, medium, high, very high and off.
+
+**Scene Faces** — both people smile, and laugh now and then. **LB + LT** or **H** goes through the faces: smile, big smile, laugh, smirk, wink, kiss, and the old ones.
+
 **Free Scene Movement** is off by default. Enable it under **Pause → Mod Settings → Intimacy** to move the whole scene through walls, furniture and floors. With **Whole Scene** selected, press **RB + left stick click** or **Numpad 5** to reset.
 
 [See all changes in this update](CHANGELOG.md)
@@ -91,7 +95,7 @@ Thanks to [mxft](https://github.com/mxft) for [#124](https://github.com/fxceless
   - Also adds **Lucia** to Jason's native **Contacts** & **WhatUp!** apps with anti-clone live protagonist adoption and `APPLY_OUTFIT` anti-redress protection so NPC Lucia/Jason stay cleanly stripped with zero flashing clothes and restore their exact original outfit on exit.
 
 - **Club & Street Flirting ("Rizz") with Native Rejection Odds & Outdoor Dismissal (Free-Roam as Jason):**
-  - Approach any adult female NPC inside Vice City clubs or out on the streets for a native **`Flirt`** prompt (`[Y / E]`), opening a native 3-choice modal (**Smooth Talk** / **Ask Her Back to Your Place** / **Never Mind**) with native ambient speech lines and realistic acceptance/rejection odds (higher in clubs than on the street).
+  - Approach any adult female NPC inside Vice City clubs or out on the streets for a native **`Flirt`** prompt (`[Y / E]`), or focus on her with **LT** (right mouse button) from further away, opening a native 3-choice modal (**Smooth Talk** / **Ask Her Back to Your Place** / **Never Mind**) with native ambient speech lines and realistic acceptance/rejection odds (higher in clubs than on the street).
   - Accepted NPCs join your native `CPedGroup`, auto-match exact skin-tone nipples, areolas, and whitelisted `fr1` genitals via a 613-entry female head skin-tone table, work with all crib furniture, walls, cars, and pickup truck beds, and can be dismissed anywhere (indoors or outdoors) via native **`Send <Name> Home`**.
 
 - **Lucia Street Escort, Stripper Pole Dancing & Street Twerk (Lucia, Mandy & Vicki):**
@@ -170,13 +174,34 @@ Thanks to [mxft](https://github.com/mxft) for [#124](https://github.com/fxceless
 
 ---
 
-## Strangers on Jason’s phone
+## Strangers on Jason’s and Lucia’s phones
 
-Strangers is included in the normal mod DLL for stock VODKA and LARP. It needs no separate setup or texture patch. In **Mod Settings → Intimacy**, turn on **Intimacy Framework** and **Strangers (Jason's Phone)**. Strangers is off by default. Leave **Club & Street Flirting (Jason)** on to meet new contacts.
+Strangers is included in the normal mod DLL for stock VODKA and LARP. It needs no separate setup or texture patch. In **Mod Settings → Intimacy**, turn on **Intimacy Framework** and **Strangers (Phone App)**. Strangers is off by default. Leave **Club & Street Flirting** on to meet new contacts.
 
-After a successful flirt, open Strangers on Jason's phone. Like a card to message the contact through WhatUp! and invite her back in her saved outfit. Press **Y** or **Delete** twice on a card to remove it. Restart to reuse a deleted slot.
+Jason and Lucia each have their own list, and both can flirt with women. After a successful flirt, open Strangers on the phone. Like a card to message the contact through WhatUp! and invite her back in her saved look. Whoever you called or met last comes first. Move through the cards with **Up / Down** or the mouse wheel; the left stick only walks.
 
-Up to 31 contacts and their portraits stay in the local `strangers` folder beside the runner. A portrait uses one frame from the focused game window only. If Windows blocks capture or the game loses focus, the contact stays saved without a new photo.
+| On a card | Keyboard | Controller |
+| --- | --- | --- |
+| Take a new photo | `R` | `X` |
+| Change outfit & body | `O` | `R3` |
+| Rename | `N` | `L3` |
+| Send to the other phone | `G` | `LB` |
+| Copy to the other phone | `C` | `RB` |
+| Remove | `Delete` | `Y` |
+
+**Options without the phone.** While she is with you, look at her from close by, or focus on her with **LT** (right mouse button) from any distance you can see her. A prompt offers her **Options**: **R3** (`O`) opens a small menu with everything from the table. A photo or the changing room started there begins right where she stands.
+
+**Focus decides who it is about.** While you hold **LT** (right mouse button) on somebody, **Flirt**, **Spend Time** and **Options** are for that person only, near or far. Flirt never goes to somebody else who happens to stand closer. With several guests, focus on the one you mean. Without LT, Flirt is for the person close to you in the middle of the screen.
+
+Sending and copying ask first. Removing shows a red warning, and its button only works after three seconds. A new name has up to 14 letters, digits, spaces, `-`, `'` or `.`; type it on the keyboard or pick the letters with the controller.
+
+**New photo.** Meet up with her with the phone away. The right stick (`A` / `D`, `W` / `S`) moves the camera, the left stick (`Z` / `X`) moves it up and down, the **D-pad** (arrow keys) moves her, away from a wall or from you, and **LB / RB** (`Q` / `E`) turns her; **A** (`Enter`) takes the picture at once, **B** (`Backspace`) cancels. The buttons are beside and below the part that ends up in the photo. **LT** (`T`) opens the poses, emotes and dances; there **X** (`F`) takes the picture. **Y** (`R`) changes her face: smile, big smile, laugh, smirk, wink, kiss or normal. **RT** (`L`) switches the light: golden evening light from three sides at first, then off, or a lamp in front of her from low to very bright. The lamp works in the changing room too. Both of you stay quiet meanwhile, so no subtitles get into the picture.
+
+**Changing room.** Choose *Change outfit & body* and meet up with her. Once she is with you and the phone is away, a screen laid out like the game's own wardrobe opens. Its sections, their names and their order are read from the game's wardrobe list; pieces that list leaves out follow under *More …*, then hair, make-up and tattoos, and sliders for her body. **Left / Right** goes through the colours, **LB / RB** (`Q` / `E`) to the next garment, **Up / Down** changes the **Wear Style** (hood up, open, sleeves rolled), **Y** (`R`) hides or shows the shirt under it, **A** (`Enter`) wears it, **X** (`F`) takes off what she wears there, **B** (`Backspace`) goes back. The camera moves as for a photo, with the left stick (`Z` / `X`) for up and down. **Accessories → Wearing Now** lists everything she has on, her own things too, and **X** (`F`) takes it off. Some things don't go together in the game, like headphones and some hats: the one you chose last stays on. Underwear is shown without the skirt, pants or dress over it; **Y** switches between wearing it under them and without them. Leaving keeps the look, and she wears it every time she comes over. **Y** (`R`) on the first page leaves with what she came in with. On the body page she is without clothes, so the sliders can be judged; **X** (`F`) shows them again, and what she wears is not changed by it. She stands still the whole time: **LT** (`T`) opens a list of poses, emotes and dances, where **A** picks one and **Y** (`R`) switches between frozen and moving.
+
+Up to 52 contacts and their portraits stay in the local `strangers` folder beside the runner. A portrait uses one frame from the focused game window only, and dark pictures are brightened. If Windows blocks capture or the game loses focus, the contact stays saved without a new photo. An older VISF version can't change a list saved by this one, so keep a copy of the folder before going back.
+
+Only people VISF can confirm as adults, from the game's own data, can be flirted with, saved, invited or dressed.
 
 ## One-Time Texture Patches (1-Click — Zero Game Files Redistributed)
 
@@ -282,4 +307,4 @@ See [`tools/intimacy/README.md`](tools/intimacy/README.md) for converting Blende
 
 ## License
 
-Licensed under **GPL-3.0-or-later** ([`LICENSE`](LICENSE)). Contains zero copyrighted game files, textures, or executables.
+Licensed under **GPL-3.0-or-later** ([`LICENSE`](LICENSE)). The adults-only tables and the body control method are by **KLVS and Z-ROX**, through [Modmee](https://github.com/Modmee/modmee-character-editor) (GPL-3.0-or-later). Clothing names come from the VISE and Kerosene wardrobe catalog (MIT, [notices](mods/intimacy/THIRD-PARTY-wardrobe.md)). Contains zero copyrighted game files, textures, or executables.

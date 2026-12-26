@@ -1818,6 +1818,9 @@ fn scan_passing_male_client(
             }
             return;
         }
+        if !crate::adults::is_confirmed(driver) {
+            return;
+        }
         stats.male_ok += 1;
         // Prefer nearby vehicles around ~20m away so they pull over right in view.
         let score = (d2 - 20.0).abs();

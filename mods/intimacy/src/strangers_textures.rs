@@ -22,16 +22,19 @@ const ICON_SLOT: usize = CAPACITY + 1;
 const COUNT: usize = CAPACITY + 2;
 
 // The queues retain borrowed memory asynchronously. Publish one immutable
-// allocation per slot until process exit (at most 31 * 256 KiB). On deletion
+// allocation per slot until process exit (at most CAPACITY * 256 KiB). On deletion
 // hide the old bytes immediately and retire that slot until next launch.
 struct Picture {
     data: OnceLock<Box<[u8]>>,
+    /// The same picture as the phone shows it with `LOOK` on. The saved one is never changed.
+    styled: OnceLock<Box<[u8]>>,
     hidden: AtomicBool,
 }
 impl Picture {
     const fn new() -> Self {
         Self {
             data: OnceLock::new(),
+            styled: OnceLock::new(),
             hidden: AtomicBool::new(false),
         }
     }
@@ -42,7 +45,21 @@ impl Picture {
             self.data.get().map(|d| d.as_ref())
         }
     }
+    fn on_phone(&self, look: bool) -> Option<&[u8]> {
+        let saved = self.bytes()?;
+        Some(if look { self.styled.get_or_init(|| crate::strangers_photo::styled(saved)) } else { saved })
+    }
 }
+static LOOK: AtomicBool = AtomicBool::new(true);
+
+pub fn look() -> bool {
+    LOOK.load(Ordering::Relaxed)
+}
+
+pub fn set_look(on: bool) {
+    LOOK.store(on, Ordering::Relaxed);
+}
+
 static PHOTOS: [Picture; CAPACITY] = [const { Picture::new() }; CAPACITY];
 
 fn portrait_path(dir: &Path, slot: usize) -> PathBuf {
@@ -90,6 +107,15 @@ pub fn load(slot: usize) {
     }
 }
 
+/// Gets the pictures ready for the phone in the background, so that the game doesn't wait for it.
+pub fn prepare() {
+    std::thread::spawn(|| {
+        for p in PHOTOS.iter() {
+            p.on_phone(look());
+        }
+    });
+}
+
 pub fn has_photo(slot: usize) -> bool {
     PHOTOS.get(slot).is_some_and(|p| p.bytes().is_some())
 }
@@ -108,8 +134,14 @@ pub fn store(slot: usize, data: &[u8]) -> bool {
     if pic.data.set(data.into()).is_err() {
         return false;
     }
+    let _ = pic.styled.set(crate::strangers_photo::styled(data));
     pic.hidden.store(false, Ordering::Release);
     true
+}
+
+/// Only the file: the picture in memory may still be borrowed by the game.
+pub fn store_for_next_launch(slot: usize, data: &[u8]) -> bool {
+    strangers::dir().is_some_and(|d| write_portrait(&d, slot, data).is_ok())
 }
 
 pub fn clear(slot: usize) -> bool {
@@ -245,7 +277,7 @@ fn pixels(slot: usize) -> &'static [u8] {
     if slot == ICON_SLOT {
         return APP;
     }
-    PHOTOS.get(slot).and_then(Picture::bytes).unwrap_or(EMPTY)
+    PHOTOS.get(slot).and_then(|p| p.on_phone(look())).unwrap_or(EMPTY)
 }
 
 // The title uses the Xbox 0x48-byte DSTORAGE_REQUEST ABI. Both runtimes
@@ -331,6 +363,9 @@ struct QueueMethods {
 }
 static GET: OnceLock<GetFactory> = OnceLock::new();
 static TABLE: OnceLock<Table> = OnceLock::new();
+/// Read again once the title opens the archive: a texture mod that loaded after this one can serve
+/// a patched copy by then, with every picture at another offset.
+static OPENED_TABLE: OnceLock<Table> = OnceLock::new();
 static FACTORY: OnceLock<Factory> = OnceLock::new();
 static QUEUE: OnceLock<QueueMethods> = OnceLock::new();
 static UI_FILE: OnceLock<[usize; 8]> = OnceLock::new();
@@ -434,7 +469,7 @@ fn try_install(base: usize) -> Result<(), String> {
         bbc_mods::host::write_slot(base + FACTORY_IMPORT, get_factory as *const () as usize)?;
     }
     INSTALLED.store(true, Ordering::Release);
-    tracing::info!("intimacy/strangers: 33 native phone texture ranges indexed");
+    tracing::info!("intimacy/strangers: {COUNT} native phone texture ranges indexed");
     Ok(())
 }
 
@@ -510,7 +545,15 @@ unsafe extern "system" fn open_file(_: usize, path: *const u16, iid: *const u8, 
         let tag = UI_FILE.get_or_init(|| methods);
         if *tag == methods {
             *file = tag.as_ptr() as usize;
-            tracing::info!("intimacy/strangers: title opened phone art");
+            if let Some(path) = GAME_UI.get()
+                && let Some(now) = index(path)
+            {
+                let moved = TABLE.get().is_some_and(|t| t.iter().zip(&now).any(|(a, b)| a.start != b.start));
+                let _ = OPENED_TABLE.set(now);
+                tracing::info!("intimacy/strangers: title opened phone art (patched copy: {moved})");
+            } else {
+                tracing::warn!("intimacy/strangers: title opened phone art, layout not readable again");
+            }
         }
     }
     hr
@@ -566,7 +609,7 @@ unsafe extern "system" fn enqueue_request(this: usize, request: *const Request) 
         && strangers::enabled()
         && let Some(tag) = UI_FILE.get()
         && unsafe { *(r.source as *const usize) } == tag.as_ptr() as usize
-        && let Some(t) = TABLE.get()
+        && let Some(t) = OPENED_TABLE.get().or_else(|| TABLE.get())
         && let Some(edited) = substitute(t, r)
     {
         static SEEN: AtomicBool = AtomicBool::new(false);
@@ -702,6 +745,8 @@ mod tests {
         assert_eq!(read_portrait(&path).unwrap().as_ref(), bytes.as_slice());
         let pic = Picture::new();
         pic.data.set(read_portrait(&path).unwrap()).unwrap();
+        assert_eq!(pic.on_phone(false).unwrap(), bytes);
+        assert_ne!(pic.on_phone(true).unwrap(), bytes, "another look");
         let queued = pic.bytes().unwrap();
         pic.hidden.store(true, Ordering::Release);
         assert!(pic.bytes().is_none());
@@ -710,12 +755,36 @@ mod tests {
         fs::remove_dir(d).unwrap();
     }
 
+    /// `VISF_TEST_ASI`: a texture add-on that redirects the archive to its own patched copy.
+    #[test]
+    #[ignore = "requires a local game directory and texture add-on, read-only"]
+    fn redirected_archive_is_indexed_where_the_title_reads_it() {
+        use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
+        let ui = PathBuf::from(std::env::var_os("VISF_TEST_GAME").unwrap()).join(r"data\ttdb\ui\ttdb_ui.ttpf");
+        let asi = PathBuf::from(std::env::var_os("VISF_TEST_ASI").unwrap());
+        let copy = asi.parent().unwrap().join(r"visf-textures\ttdb_ui.ttpf");
+        let before = index(&ui).unwrap();
+        let wide: Vec<u16> = asi.to_string_lossy().encode_utf16().chain([0]).collect();
+        assert!(!unsafe { LoadLibraryW(wide.as_ptr()) }.is_null());
+        let (after, patched) = (index(&ui).unwrap(), index(&copy).unwrap());
+        assert!(before.iter().zip(&after).all(|(a, b)| a.start != b.start));
+        for (a, p) in after.iter().zip(&patched) {
+            assert_eq!((a.start, a.packed, a.slot), (p.start, p.packed, p.slot));
+            assert!(substitute(&after, &request(*p)).is_some());
+            assert!(substitute(&before, &request(*p)).is_none());
+        }
+    }
+
     #[test]
     #[ignore = "requires a local game directory, read-only"]
     fn original_and_patched_layouts() {
         let game = PathBuf::from(std::env::var_os("VISF_TEST_GAME").unwrap());
         for name in ["ttdb_ui.ttpf", "ttdb_ui.ttpf.bbc-orig"] {
             let path = game.join("data/ttdb/ui").join(name);
+            // The second one is only there where the patcher ran on the game folder itself.
+            if name.ends_with("orig") && !path.exists() {
+                continue;
+            }
             let table = index(&path).expect("read UI table");
             let mut found = [false; COUNT];
             for c in table {

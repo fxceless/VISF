@@ -331,6 +331,15 @@ fn clear_outfit_locked_ped(ped: usize) {
     for slot in &OUTFIT_LOCKED_PEDS { let _ = slot.compare_exchange(ped, 0, Ordering::AcqRel, Ordering::Acquire); }
 }
 
+/// From now on only the mod changes what somebody wears: the game's own changes are left out, as in a scene.
+pub fn hold_outfit(ped: usize) {
+    add_outfit_locked_ped(ped);
+}
+
+pub fn free_outfit(ped: usize) {
+    clear_outfit_locked_ped(ped);
+}
+
 fn clear_all_outfit_locked_peds() {
     for slot in &OUTFIT_LOCKED_PEDS { slot.store(0, Ordering::Release); }
     BLOCKED_OUTFIT_APPLIES.store(0, Ordering::Relaxed);
@@ -983,6 +992,44 @@ pub unsafe fn apply_contact_outfit_locked(ped: usize, off: &[Piece], on: &[Piece
     unsafe { put_pieces_atomic_locked(ped, &steps) }
 }
 
+/// Clothes made for another body are left out by the game until their tag is allowed.
+/// Called under the natives lock.
+pub unsafe fn allow_piece_locked(item: u32, variant: u32) {
+    unsafe { whitelist_nude_token_locked(base(), item, variant) };
+}
+
+/// What somebody is without clothes, for the body page of the changing room. Confirmed adults only.
+#[derive(Clone, Copy)]
+pub enum Bare {
+    Woman(usize, FemaleNudeProfile),
+    Man(MaleNudeProfile),
+}
+
+/// Also has the game load what the clothes cover.
+pub fn bare_of(ped: usize, man: bool) -> Option<Bare> {
+    if !is_ped_live(ped) || !crate::adults::is_confirmed(ped) {
+        return None;
+    }
+    queue_outfit_preload(ped, man, false);
+    Some(if man { Bare::Man(resolve_male_profile(ped)) } else { Bare::Woman(ped, resolve_female_profile(ped)) })
+}
+
+/// `look` without its clothes. What the game hasn't loaded yet is left out: ask again.
+pub fn bare_look(bare: Bare, look: &[Piece]) -> Vec<Piece> {
+    let mandy = matches!(bare, Bare::Woman(_, p) if p.is_mandy);
+    let (mut off, keep): (Vec<Piece>, Vec<Piece>) =
+        look.iter().partition(|&&p| piece_should_strip_for(p, StripLevel::Full, mandy));
+    let mut add = match bare {
+        Bare::Woman(_, p) => required_female_pieces(p, look, StripLevel::Full),
+        Bare::Man(p) => required_male_pieces(p, look, StripLevel::Full),
+    };
+    add.retain(|n| item_def_exists(n.item) && !keep.iter().any(|k| k.item == n.item));
+    if let Bare::Woman(ped, _) = bare {
+        sync_guest_skin(ped, StripLevel::Full, look, &mut off, &mut add, item_def_exists);
+    }
+    keep.into_iter().filter(|k| !off.iter().any(|o| o == k)).chain(add).collect()
+}
+
 fn piece_should_strip_for(p: Piece, level: StripLevel, is_mandy: bool) -> bool {
     match level {
         StripLevel::None => false,
@@ -1124,7 +1171,7 @@ fn required_male_pieces(profile: MaleNudeProfile, cur_worn: &[Piece], level: Str
 /// and adding skin-tone-matched nipples/areolas + `fr1` female genitals (for female NPCs) or
 /// skin-tone-matched `mr1` male genitals (for non-Jason male NPCs) with `BASE_VARIANT`.
 pub fn request_strip(ped: usize, level: StripLevel, is_female: bool) {
-    if level == StripLevel::None || !is_ped_live(ped) {
+    if level == StripLevel::None || !is_ped_live(ped) || !crate::adults::is_confirmed(ped) {
         return;
     }
     let is_local_stage_shift =
@@ -1528,6 +1575,26 @@ pub fn request_toast(title: &str, body: &str, duration_secs: f32) {
     // Keep only the newest pending VISF notification. Modal choices have their own queue.
     st.toasts.clear();
     st.toasts.push_back(ToastMsg { title: t, body: b, duration: duration_secs });
+    HAS_WORK.store(true, Ordering::Release);
+}
+
+/// The toast of ours that may still be on the screen, and until when.
+static LAST_TOAST: Mutex<Option<(u32, u64)>> = Mutex::new(None);
+
+unsafe fn dismiss_own_toast_locked(now_ms: u64) {
+    let last = LAST_TOAST.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some((old, _)) = last.filter(|&(_, until)| now_ms < until) {
+        unsafe { dismiss_feed_toast_locked(old) };
+    }
+}
+
+/// A photo is a picture of the screen: messages wait until it is taken.
+fn toasts_wait() -> bool {
+    crate::strangers_photo::is_active() || crate::strangers_studio::owns_input()
+}
+
+/// A photo is about to be taken: the message on the screen goes away, new ones come after it.
+pub fn hold_toasts() {
     HAS_WORK.store(true, Ordering::Release);
 }
 
@@ -2208,7 +2275,7 @@ fn pump_one_locked(now_ms: u64, allow_entity_cmds: bool) {
             Vec::new()
         };
         let prop_cmds: Vec<PropCmd> = if allow_entity_cmds { st.prop_cmds.drain(..).collect() } else { Vec::new() };
-        let toasts: Vec<ToastMsg> = st.toasts.drain(..).collect();
+        let toasts: Vec<ToastMsg> = if toasts_wait() { Vec::new() } else { st.toasts.drain(..).collect() };
         let modal_cmds: Vec<ModalCmd> = st.modal_cmds.drain(..).collect();
         (cmds, prop_cmds, toasts, modal_cmds)
     };
@@ -2390,13 +2457,11 @@ fn pump_one_locked(now_ms: u64, allow_entity_cmds: bool) {
     }
 
     // 2) Drain queued the Xbox title native Type 1 feed toasts and Channel 7 native modal choice dialogs.
+    if toasts_wait() {
+        unsafe { dismiss_own_toast_locked(now_ms) };
+    }
     for msg in toasts {
-        // Only cancel our own previous Type 1 toast while it could still be live.
-        static LAST_TOAST: std::sync::Mutex<Option<(u32, u64)>> = std::sync::Mutex::new(None);
-        let last = LAST_TOAST.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some((old, _)) = last.filter(|&(_, until)| now_ms < until) {
-            unsafe { dismiss_feed_toast_locked(old) };
-        }
+        unsafe { dismiss_own_toast_locked(now_ms) };
         let handle = unsafe { post_feed_toast_locked(&msg.title, &msg.body, msg.duration) };
         if handle != 0 {
             let until = now_ms.saturating_add((msg.duration.clamp(1.5, 15.0) * 1000.0) as u64);
@@ -2527,7 +2592,8 @@ pub(crate) fn with_natives_lock(f: impl FnOnce()) {
 pub(crate) fn pump_under_natives_lock() {
     let undress_work = HAS_WORK.load(Ordering::Acquire);
     let escort_t0 = crate::escort::has_tid0_work();
-    if !undress_work && !escort_t0 {
+    let light_work = crate::scene_light::has_script_work();
+    if !undress_work && !escort_t0 && !light_work {
         return;
     }
     with_natives_lock(|| {
@@ -2537,6 +2603,9 @@ pub(crate) fn pump_under_natives_lock() {
         }
         if escort_t0 || crate::escort::has_tid0_work() {
             unsafe { crate::escort::pump_tid0_locked(now) };
+        }
+        if light_work {
+            crate::scene_light::pump_script_thread_locked(now);
         }
     });
 }
@@ -2853,7 +2922,13 @@ pub extern "win64" fn hook_apply_outfit(
         }
         return 0;
     }
-    let orig_addr = ORIG_APPLY_OUTFIT.load(Ordering::Acquire);
+    // Our own changes of clothes go past other mods' hooks: an outfit editor would dress her again.
+    let direct = crate::coexist::APPLY_OUTFIT_DIRECT.load(Ordering::Acquire);
+    let orig_addr = if direct != 0 && ALLOW_OUTFIT_APPLY.with(|c| c.get()) {
+        direct
+    } else {
+        ORIG_APPLY_OUTFIT.load(Ordering::Acquire)
+    };
     if orig_addr != 0 {
         let orig: extern "win64" fn(usize, usize, u8, usize, usize, usize, usize, usize) -> u8 =
             unsafe { std::mem::transmute(orig_addr) };
@@ -2863,65 +2938,98 @@ pub extern "win64" fn hook_apply_outfit(
     }
 }
 
-/// Standalone detour of `RVA_UNLOCK` (`0x04D9_DAB0`).
+/// Runs whatever script-thread work is waiting. The caller holds `RVA_NATIVES_LOCK`.
+fn pump_script_work_locked() {
+    let undress_work = HAS_WORK.load(Ordering::Acquire);
+    let bootycall_work = crate::bootycall::has_script_work();
+    let fappages_prompt_work = crate::fappages::has_prompt_work();
+    let pester_prompt_work = crate::pester::has_prompt_work();
+    let escort_work = crate::escort::has_script_work();
+    let flirt_work = crate::flirt::has_script_work();
+    let strip_club_work = crate::strip_club::has_script_work();
+    let strangers_work = crate::strangers::has_script_work();
+    let focus_work = crate::focus::has_script_work();
+    let light_work = crate::scene_light::has_script_work();
+    if undress_work
+        || bootycall_work
+        || fappages_prompt_work
+        || pester_prompt_work
+        || escort_work
+        || flirt_work
+        || strip_club_work
+        || strangers_work
+        || focus_work
+        || light_work
+    {
+        let entered = IN_HOOK.with(|f| {
+            if f.get() {
+                false
+            } else {
+                f.set(true);
+                true
+            }
+        });
+        if entered {
+            if undress_work {
+                pump_one_locked(crate::now_ms(), false);
+            }
+            // Before the prompts: they go by it.
+            if focus_work {
+                crate::focus::pump_script_thread_locked(crate::now_ms());
+            }
+            if bootycall_work {
+                unsafe { crate::bootycall::pump_script_thread_locked(crate::now_ms()) };
+            }
+            if fappages_prompt_work {
+                crate::fappages::pump_prompt_script_thread_locked();
+            }
+            if pester_prompt_work {
+                crate::pester::pump_prompt_script_thread_locked();
+            }
+            if escort_work {
+                unsafe { crate::escort::pump_script_thread_locked(crate::now_ms()) };
+            }
+            if flirt_work {
+                unsafe { crate::flirt::pump_script_thread_locked(crate::now_ms()) };
+            }
+            if strip_club_work {
+                unsafe { crate::strip_club::pump_script_thread_locked(crate::now_ms()) };
+            }
+            if strangers_work {
+                crate::strangers::pump_script_thread_locked(crate::now_ms());
+            }
+            if light_work {
+                crate::scene_light::pump_script_thread_locked(crate::now_ms());
+            }
+            IN_HOOK.with(|f| f.set(false));
+        }
+    }
+}
+
+/// Runs in the game's release routine when this thread is about to give up `RVA_NATIVES_LOCK` for
+/// good (`bbc_mods::host::unlock_tail`): the count is already zero, the lock is still ours.
+pub extern "win64" fn hook_unlock_tail(mtx: usize) {
+    // SAFETY: the routine has just written this count, and this thread owns the lock.
+    unsafe {
+        let count = (mtx + 0x10) as *mut u32;
+        count.write_volatile(count.read_volatile().wrapping_add(1));
+    }
+    pump_script_work_locked();
+    let orig_addr = ORIG_UNLOCK.load(Ordering::Acquire);
+    if orig_addr != 0 {
+        // SAFETY: our private copy of the release routine.
+        let orig: extern "win64" fn(usize) = unsafe { std::mem::transmute(orig_addr) };
+        orig(mtx);
+    }
+}
+
+/// Entry detour of `RVA_UNLOCK` (`0x04D9_DAB0`), used when `hook_unlock_tail` could not be placed.
 /// Runs our clothing/nude-piece queue on the game's script thread right before `RVA_NATIVES_LOCK` is released.
 /// Zero cost (single pointer compare + atomic load) when idle, and zero edits to `larp-mods/src/undress.rs`.
 pub extern "win64" fn hook_unlock(mtx: usize) {
     let b = base();
     if b != 0 && mtx == b + RVA_NATIVES_LOCK {
-        let undress_work = HAS_WORK.load(Ordering::Acquire);
-        let bootycall_work = crate::bootycall::has_script_work();
-        let fappages_prompt_work = crate::fappages::has_prompt_work();
-        let pester_prompt_work = crate::pester::has_prompt_work();
-        let escort_work = crate::escort::has_script_work();
-        let flirt_work = crate::flirt::has_script_work();
-        let strip_club_work = crate::strip_club::has_script_work();
-        let strangers_work = crate::strangers::has_script_work();
-        if undress_work
-            || bootycall_work
-            || fappages_prompt_work
-            || pester_prompt_work
-            || escort_work
-            || flirt_work
-            || strip_club_work
-            || strangers_work
-        {
-            let entered = IN_HOOK.with(|f| {
-                if f.get() {
-                    false
-                } else {
-                    f.set(true);
-                    true
-                }
-            });
-            if entered {
-                if undress_work {
-                    pump_one_locked(crate::now_ms(), false);
-                }
-                if bootycall_work {
-                    unsafe { crate::bootycall::pump_script_thread_locked(crate::now_ms()) };
-                }
-                if fappages_prompt_work {
-                    crate::fappages::pump_prompt_script_thread_locked();
-                }
-                if pester_prompt_work {
-                    crate::pester::pump_prompt_script_thread_locked();
-                }
-                if escort_work {
-                    unsafe { crate::escort::pump_script_thread_locked(crate::now_ms()) };
-                }
-                if flirt_work {
-                    unsafe { crate::flirt::pump_script_thread_locked(crate::now_ms()) };
-                }
-                if strip_club_work {
-                    unsafe { crate::strip_club::pump_script_thread_locked(crate::now_ms()) };
-                }
-                if strangers_work {
-                    crate::strangers::pump_script_thread_locked(crate::now_ms());
-                }
-                IN_HOOK.with(|f| f.set(false));
-            }
-        }
+        pump_script_work_locked();
     }
 
     let orig_addr = ORIG_UNLOCK.load(Ordering::Acquire);
@@ -2934,6 +3042,18 @@ pub extern "win64" fn hook_unlock(mtx: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bare_look_loses_the_clothes_and_nothing_else() {
+        let piece = |item, slot| Piece { item, variant: 0, slot };
+        // Head, upper body, hair, tattoo; shirt, skirt, underwear, shoes.
+        let body = [piece(1, 0x378A_D10C), piece(2, 0x3817_131D), piece(3, 0x1111_1111), piece(4, 0x2222_2222)];
+        let clothes = [piece(5, TOP_SLOTS[0]), piece(6, 0xA0E3_AB7F), piece(7, SLOT_UNDIES), piece(8, SLOT_SHOES)];
+        let look: Vec<Piece> = body.into_iter().chain(clothes).collect();
+        for bare in [Bare::Woman(0, FemaleNudeProfile::lucia_default()), Bare::Man(MaleNudeProfile::caucasian())] {
+            assert_eq!(bare_look(bare, &look), body);
+        }
+    }
 
     #[test]
     fn valeria_uses_her_own_body_and_tone_only_for_the_matching_contact() {

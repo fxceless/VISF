@@ -16,16 +16,24 @@
 //! - `Numpad 1` / `Numpad 3`: Adjust Jason's erection angle down / up (`-35..+45 deg`)
 //! - `F10` or `Backspace`: End scene cleanly, restore outfits & camera, hand mission back cleanly
 
+mod adults;
+mod adults_table;
 mod ambient;
 mod audio;
+mod body;
 mod bootycall;
 mod camera;
+mod coexist;
+mod dressing;
 mod dualsense;
 mod escort;
 mod face;
 mod fappages;
 mod female_skin_table;
+mod fitting;
+mod fitting_panel;
 mod flirt;
+mod focus;
 mod furniture;
 mod furniture_catalog;
 mod gamepad;
@@ -36,17 +44,25 @@ mod math;
 mod mouse;
 mod native_ui;
 mod pack;
+mod person_menu;
 mod pester;
 mod phone;
 mod prompt;
 mod rva;
+mod scene_light;
 mod skeleton;
 mod strangers;
 mod strangers_frame;
+mod strangers_light;
+mod quiet;
 mod strangers_photo;
+mod strangers_studio;
 mod strangers_textures;
 mod strip_club;
 mod undress;
+mod pose;
+mod wardrobe_live;
+mod wardrobe_table;
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -279,6 +295,12 @@ pub(crate) fn is_scene_active() -> bool {
     SCENE_ACTIVE.load(Ordering::Acquire)
 }
 
+/// Everybody in the running scene, 0 for nobody. `None` without one, or when it is just being changed.
+pub(crate) fn scene_peds() -> Option<[usize; 3]> {
+    let s = SESSION.try_lock().ok()?;
+    s.active.then(|| [s.actor0, s.actor1, s.guests.as_ref().map_or(0, |g| g.second.ped)])
+}
+
 pub(crate) fn is_kbm_input_active() -> bool {
     ACTIVE_INPUT_KBM.load(Ordering::Relaxed)
 }
@@ -467,6 +489,18 @@ impl KeyLatch {
     fn action_held(&self, b: &keybinds::Bindings, a: keybinds::Action) -> bool {
         let kp = b.get(a);
         self.chord_held(kp.0) || self.chord_held(kp.1)
+    }
+
+    /// Letters, digits and the marks a name can have that were pressed this frame.
+    fn typed(&self) -> String {
+        const MARKS: [(u8, char); 4] = [(0x20, ' '), (0xBD, '-'), (0xDE, '\''), (0xBE, '.')];
+        (b'A'..=b'Z')
+            .chain(b'0'..=b'9')
+            .map(|vk| (vk, vk as char))
+            .chain(MARKS)
+            .filter(|&(vk, _)| self.pressed(vk as i32))
+            .map(|(_, c)| c)
+            .collect()
     }
 
     /// True if any physical keyboard key, mouse button (`LMB..Mouse5`), or scroll wheel is active.
@@ -723,6 +757,11 @@ fn start_scene(
     lock_veh: Option<usize>,
     car_constraint: Option<furniture::CarSceneConstraint>,
 ) -> bool {
+    // Every scene of the mod starts here, whoever picked the people in it.
+    if ![actor0, actor1].into_iter().chain(guests.map(|g| g.second.ped)).all(adults::is_confirmed) {
+        adults::refuse_scene();
+        return false;
+    }
     let anchor_filter = if guests.is_none() && player_is_actor1 && bootycall::is_female_guest(actor0) {
         if !matches!(anchor_filter, None | Some("bed")) || lock_veh.is_some() { return false; }
         Some("pair_ff")
@@ -1536,9 +1575,111 @@ fn tick_frame() {
         || pole_cam_orbit;
     mouse::set_capture(want_mouse);
 
-    if foreground && !active && !game_paused && pester::is_strangers_deck_open()
-        && (pad.pressed(gamepad::BTN_Y) || keys.pressed(0x2E)) {
-        pester::on_remove_pressed(now);
+    let (lx, ly) = pad.left_stick();
+    let arrow = |button: u32, key: i32, stick: bool| pad.held(button) || keys.held(key) || stick;
+    let arrows = |stick: bool| {
+        [
+            arrow(gamepad::BTN_DPAD_UP, 0x26, stick && ly > 0.6),
+            arrow(gamepad::BTN_DPAD_DOWN, 0x28, stick && ly < -0.6),
+            arrow(gamepad::BTN_DPAD_LEFT, 0x25, stick && lx < -0.6),
+            arrow(gamepad::BTN_DPAD_RIGHT, 0x27, stick && lx > 0.6),
+        ]
+    };
+    // The left stick walks while the phone is out, and lifts the camera in the two screens.
+    let dir = arrows(false);
+    let hit = |button: u32, key: i32| foreground && (pad.pressed(button) || keys.pressed(key));
+
+    // A box about one of the saved strangers has every button and key.
+    if person_menu::owns_input() {
+        let boxed = person_menu::Buttons {
+            dir: arrows(!person_menu::is_on_phone()),
+            a: foreground && pad.pressed(gamepad::BTN_A),
+            b: foreground && pad.pressed(gamepad::BTN_B),
+            y: foreground && pad.pressed(gamepad::BTN_Y),
+            enter: keys.pressed(VK_RETURN as i32),
+            escape: keys.pressed(0x1B),
+            delete: keys.pressed(0x2E),
+            backspace: keys.pressed(0x08),
+            erase: pad.held(gamepad::BTN_X) || keys.held(0x08),
+            typed: keys.typed(),
+            shift: keys.held(0x10),
+        };
+        person_menu::tick(now, active, &boxed, !kb_any && !pad.any_button_held(), !is_kbm_input_active());
+        return;
+    }
+    focus::set_held(pad.held(gamepad::BTN_LT) || keys.held(0x02));
+    prompt::set_focus_y(
+        foreground
+            && focus::ped().is_some()
+            && pad.held(gamepad::BTN_Y)
+            && !pad.any_held(gamepad::BTN_LB | gamepad::BTN_RB),
+    );
+    if hit(gamepad::BTN_RTHUMB, b'O' as i32) && person_menu::is_offered() {
+        person_menu::on_prompt_pressed(now);
+        return;
+    }
+
+    let deck_open = foreground && !active && !game_paused && pester::is_strangers_deck_open();
+    if deck_open {
+        use person_menu::Action::{Copy, Outfit, Photo, Remove, Rename, Send};
+        for (button, key, action) in [
+            (gamepad::BTN_X, b'R', Photo),
+            (gamepad::BTN_RTHUMB, b'O', Outfit),
+            (gamepad::BTN_LTHUMB, b'N', Rename),
+            (gamepad::BTN_LB, b'G', Send),
+            (gamepad::BTN_RB, b'C', Copy),
+            (gamepad::BTN_Y, 0x2E, Remove),
+        ] {
+            if hit(button, key as i32) {
+                pester::on_card_action(action, now);
+                break;
+            }
+        }
+        pester::show_card_bar();
+    } else {
+        pester::hide_card_bar();
+    }
+
+    let (rx, ry) = pad.right_stick();
+    let axis = |plus: u8, minus: u8| keys.held(plus as i32) as i8 as f32 - keys.held(minus as i32) as i8 as f32;
+    let input = strangers_studio::Input {
+        turn: rx + axis(b'D', b'A'),
+        zoom: ry + axis(b'W', b'S'),
+        lift: ly + axis(b'Z', b'X'),
+        walk: (dir[3] as i8 as f32 - dir[2] as i8 as f32, dir[0] as i8 as f32 - dir[1] as i8 as f32),
+        spin: [(gamepad::BTN_RB, b'E', 1.0), (gamepad::BTN_LB, b'Q', -1.0)]
+            .into_iter()
+            .filter(|&(button, key, _)| pad.held(button) || keys.held(key as i32))
+            .map(|(_, _, way)| way)
+            .sum(),
+        dir,
+        take: pad.held(gamepad::BTN_A) || keys.held(VK_RETURN as i32),
+        prev_tab: hit(gamepad::BTN_LB, b'Q' as i32),
+        next_tab: hit(gamepad::BTN_RB, b'E' as i32),
+        pick: hit(gamepad::BTN_A, VK_RETURN as i32),
+        off: hit(gamepad::BTN_X, b'F' as i32),
+        layer: hit(gamepad::BTN_Y, b'R' as i32),
+        pose: hit(gamepad::BTN_LT, b'T' as i32),
+        light: hit(gamepad::BTN_RT, b'L' as i32),
+        back: hit(gamepad::BTN_B, 0x08),
+    };
+    strangers_studio::tick(now, active, &input);
+    // Both stand still for the picture: no other prompt or shortcut gets these buttons.
+    if strangers_studio::owns_input() {
+        return;
+    }
+    fitting::tick(now, active, &input);
+    if fitting::owns_input() {
+        return;
+    }
+    if deck_open {
+        pester::scroll_strangers(
+            dir[0],
+            dir[1],
+            keys.pressed(keybinds::VK_WHEEL_UP),
+            keys.pressed(keybinds::VK_WHEEL_DOWN),
+            now,
+        );
     }
 
     let fappages_book_visible = !active && !game_paused && fappages::wants_book_prompt();
@@ -2092,6 +2233,16 @@ fn tick_frame() {
         scene_toast("CAMERA", &lbl, 2.5);
         tracing::info!("intimacy: camera -> {lbl}");
     }
+    if scene_light::asked(&pad) || keys.pressed(b'G' as i32) {
+        let name = scene_light::next();
+        scene_toast("LIGHTS", name, 2.0);
+        tracing::info!("intimacy: scene lights -> {name}");
+    }
+    if (pad.held(gamepad::BTN_LB) && pad.bind_pressed_ex(0, gamepad::BTN_LT, gamepad::BTN_RB)) || keys.pressed(b'H' as i32) {
+        let name = face::next_scene_face();
+        scene_toast("FACES", name, 2.0);
+        tracing::info!("intimacy: scene faces -> {name}");
+    }
     if check_kb_scene(keybinds::Action::CycleOutfit, &mut wheel_consumed)
         || pad_act_ex(keybinds::PadAction::CycleOutfit, scene_mods)
     {
@@ -2605,6 +2756,24 @@ fn register_switches() {
     });
     register_choice(Choice {
         group: "Intimacy",
+        key: "intimacy.scene_lights",
+        label: "Scene Lights",
+        help: "13 lights around you during a scene, low and high on every side. They move with you. Off at first; LB+RT or G changes them while a scene runs.",
+        values: scene_light::labels,
+        get: scene_light::level,
+        set: scene_light::set_level,
+    });
+    register_choice(Choice {
+        group: "Intimacy",
+        key: "intimacy.scene_faces",
+        label: "Scene Faces",
+        help: "The faces both people make during a scene. They smile and laugh at first; LB+LT or H changes them while a scene runs.",
+        values: face::scene_faces,
+        get: face::scene_face_choice,
+        set: face::set_scene_face,
+    });
+    register_choice(Choice {
+        group: "Intimacy",
         key: "intimacy.vocal_intensity",
         label: "Vocal Intensity",
         help: "Soft keeps the original voices. Normal adds occasional screams and grunts as scenes heat up. Wild adds them early and more often.",
@@ -2615,24 +2784,32 @@ fn register_switches() {
     register(Switch {
         group: "Intimacy",
         key: "intimacy.flirt",
-        label: "Club & Street Flirting (Jason)",
-        help: "Show native Flirt prompts on women in Vice City clubs & on the streets — smooth or bold lines with real rejection odds; take her home if she's into you!",
+        label: "Club & Street Flirting",
+        help: "Show native Flirt prompts on women in Vice City clubs & on the streets — smooth or bold lines with real rejection odds; take her home if she's into you! Works as Jason and as Lucia.",
         get: || flirt::is_enabled(),
         set: |on| flirt::set_enabled(on),
     });
     register(Switch {
         group: "Intimacy",
         key: "intimacy.strangers",
-        label: "Strangers (Jason's Phone)",
-        help: "Save contacts after Jason flirts. Takes one portrait from the game window only. Stored on this PC. Turn off to hide the app and stop saving.",
+        label: "Strangers (Phone App)",
+        help: "Save contacts after Jason or Lucia flirts. Each has a list, and can send or copy people to the other. Takes one portrait from the game window only. Stored on this PC. Turn off to hide the app and stop saving.",
         get: strangers::enabled,
         set: strangers::set_enabled,
+    });
+    register(Switch {
+        group: "Intimacy",
+        key: "intimacy.photo_look",
+        label: "Photo Look",
+        help: "Shows all photos in Strangers with the same soft light, contrast and warm colours. The saved photos stay as they are. Restart the game if a change doesn't show.",
+        get: strangers_textures::look,
+        set: strangers_textures::set_look,
     });
     register_choice(Choice {
         group: "Intimacy",
         key: "intimacy.flirt_difficulty",
         label: "Flirt Rejection Chance",
-        help: "Adjust how often club & street women reject Jason's flirting (Pester dating app matches NEVER reject).",
+        help: "Adjust how often club & street women reject your flirting (Pester dating app matches NEVER reject).",
         values: || flirt::FlirtDifficulty::labels().iter().map(|&s| s.to_owned()).collect(),
         get: || flirt::difficulty_idx(),
         set: |i| flirt::set_difficulty_idx(i),
@@ -3368,6 +3545,10 @@ pub fn install(base: usize) {
 
     let mut placed = 0usize;
     for &(name, rva, entry, hook_fn, orig) in hooks {
+        if coexist::place(base, rva, hook_fn, orig).is_some() {
+            placed += 1;
+            continue;
+        }
         match bbc_mods::host::detour(base + rva, entry, hook_fn, orig) {
             Ok(()) => placed += 1,
             Err(e) => tracing::warn!("intimacy: failed to hook {name} (+{rva:#x}): {e}"),

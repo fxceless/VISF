@@ -1,12 +1,14 @@
 //! Adapted from kob-apps' Strangers contribution in fxceless/VISF #33.
-//! **Strangers**: remembers every woman Jason picks up (her model, everything she wears, her photo) and
-//! shows them in their own phone app, where they can be called over again. `pester.rs` draws the app.
+//! **Strangers**: remembers every woman Jason or Lucia picks up (her model, everything she wears, her
+//! body, her photo) and shows them in their own phone app, where they can be called over again. Each of
+//! the two has a list of their own, and can send or copy someone to the other. `pester.rs` draws the app.
 //!
 //! Kept in `strangers\` beside the runner's exe, outside the mod's own files, so updates don't lose it:
-//! - `people.txt`: one line per person,
+//! - `people.txt`: one line per person, the one called or met last at the end. Whose list she is on and her changed body follow at the end of the
+//!   line, and only when they differ from the first version (Jason's list, her own body),
 //! - a small local BC1 portrait file for each saved contact.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,13 +18,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::bootycall::CompanionSpec;
 use crate::math::Vec3;
 use crate::pester::{self, PESTER_PROFILES, PesterProfile};
-use crate::rva::{entity_handle, is_ped_live, item_def_exists, ped_model_number};
+use crate::rva::{ActiveProtagonist, entity_handle, is_ped_live, item_def_exists, ped_model_number};
 use crate::strangers_photo as photo;
 use crate::strangers_textures as art;
 use crate::undress::{self, FemaleNudeProfile, Piece};
 
 /// Phone pictures used as photo slots: card backs no screen shows. The last one is the "nobody yet" card.
-pub(super) const SLOT_TEX: [u64; 32] = [
+pub(super) const SLOT_TEX: [u64; CAPACITY + 1] = [
     0xACF6_200D_D84B_08CB,
     0x1197_7B20_A2ED_734D,
     0x5BB2_4284_6E6F_E854,
@@ -54,9 +56,30 @@ pub(super) const SLOT_TEX: [u64; 32] = [
     0x8382_3401_60FE_D3CC,
     0xD7EA_697A_D468_7C39,
     0xD398_0305_B011_62B9,
+    0x69AD_4F99_9894_46EA,
+    0x4371_5165_DC49_C9AA,
+    0x69C7_172E_E39E_D81F,
+    0x2F51_0CEA_A3C5_5238,
+    0x6B17_7834_0855_500F,
+    0xF077_787C_967E_C1F1,
+    0x195C_D65C_E5F1_B06D,
+    0xEE84_5ABC_25AE_D4DA,
+    0x5E5F_3798_6BE5_C487,
+    0x30E7_3454_D7C9_EEA9,
+    0xB9E7_B8F3_B02F_27C4,
+    0x7834_0BBF_A1C4_EA22,
+    0xBAB0_5758_97BA_F899,
+    0x63B5_ABE0_3072_F46A,
+    0x4AEE_0E8F_472D_4377,
+    0x1E40_FB91_29A3_520E,
+    0xCFA8_E669_F324_9F3D,
+    0xE95B_7877_183C_5C9B,
+    0x6AD8_3C29_99D8_D218,
+    0x42EC_5FFC_1F0B_66C4,
+    0xCB41_34E7_09F9_E7BE,
     0xB92A_067A_477E_A2A9,
 ];
-pub const CAPACITY: usize = 31;
+pub const CAPACITY: usize = 52;
 
 const NAMES: [&str; 64] = [
     "Rosie",
@@ -137,6 +160,33 @@ const SPOTS: [(Vec3, &str); 8] = [
     (pester::CLUB_DOIGT_DOR_POS, "Doigt d'Or"),
 ];
 
+/// Whose lists she is on: one bit each.
+const JASON: u8 = 1;
+const LUCIA: u8 = 2;
+
+fn bit(who: ActiveProtagonist) -> u8 {
+    match who {
+        ActiveProtagonist::Jason => JASON,
+        ActiveProtagonist::Lucia => LUCIA,
+    }
+}
+
+/// The one whose phone is in use.
+fn holder() -> ActiveProtagonist {
+    if pester::is_lucia_mode() { ActiveProtagonist::Lucia } else { ActiveProtagonist::Jason }
+}
+
+fn other(who: ActiveProtagonist) -> (ActiveProtagonist, &'static str) {
+    match who {
+        ActiveProtagonist::Jason => (ActiveProtagonist::Lucia, "Lucia"),
+        ActiveProtagonist::Lucia => (ActiveProtagonist::Jason, "Jason"),
+    }
+}
+
+/// Body controls that differ from her own body: `(control, value)`.
+pub type Body = Vec<(u32, f32)>;
+pub const BODY_RANGE: (f32, f32) = (-0.5, 1.5);
+
 #[derive(Clone, Debug, PartialEq)]
 struct Person {
     slot: usize,
@@ -147,6 +197,19 @@ struct Person {
     met_day: u64,
     pos: [f32; 3],
     pieces: Vec<Piece>,
+    owners: u8,
+    body: Body,
+}
+
+impl Person {
+    /// Saved people go through the same adults-only check as everybody else.
+    fn is_adult(&self) -> bool {
+        crate::adults::check_lists(self.model_key, self.pieces.iter().map(|p| p.item)).is_ok()
+    }
+
+    fn is_listed(&self, who: u8) -> bool {
+        self.owners & who != 0 && self.is_adult()
+    }
 }
 
 struct LookJob {
@@ -163,7 +226,8 @@ struct LookJob {
 struct Book {
     loaded: bool,
     people: Vec<Person>,
-    roster: Option<Arc<[PesterProfile]>>,
+    /// Jason's cards, Lucia's cards.
+    roster: Option<[Arc<[PesterProfile]>; 2]>,
     generation: [u64; CAPACITY],
     read_only: bool,
 }
@@ -235,7 +299,7 @@ fn to_line(p: &Person) -> String {
         .iter()
         .map(|c| format!("{:08x}:{:08x}:{:08x}", c.item, c.variant, c.slot))
         .collect();
-    format!(
+    let mut line = format!(
         "{}|{}|{}|{:016x}|{}|{}|{:.2},{:.2},{:.2}|{}",
         p.slot,
         p.name,
@@ -247,7 +311,21 @@ fn to_line(p: &Person) -> String {
         p.pos[1],
         p.pos[2],
         pieces.join(",")
-    )
+    );
+    if p.owners != JASON || !p.body.is_empty() {
+        line.push_str(&format!("|{}", p.owners));
+    }
+    if !p.body.is_empty() {
+        let body: Vec<String> = p.body.iter().map(|(id, v)| format!("{id:08x}:{v:.4}")).collect();
+        line.push_str(&format!("|{}", body.join(",")));
+    }
+    line
+}
+
+fn control_from(text: &str) -> Option<(u32, f32)> {
+    let (id, v) = text.split_once(':')?;
+    let v: f32 = v.parse().ok()?;
+    (BODY_RANGE.0..=BODY_RANGE.1).contains(&v).then_some((u32::from_str_radix(id, 16).ok()?, v))
 }
 
 fn piece_from(text: &str) -> Option<Piece> {
@@ -261,7 +339,7 @@ fn piece_from(text: &str) -> Option<Piece> {
 
 fn from_line(line: &str) -> Option<Person> {
     let f: Vec<&str> = line.trim().split('|').collect();
-    if f.len() != 8 {
+    if !(8..=10).contains(&f.len()) {
         return None;
     }
     let pos: Vec<f32> = f[6].split(',').map(|v| v.parse().ok()).collect::<Option<_>>()?;
@@ -274,13 +352,17 @@ fn from_line(line: &str) -> Option<Person> {
         met_day: f[5].parse().ok()?,
         pos: pos.try_into().ok()?,
         pieces: f[7].split(',').map(piece_from).collect::<Option<_>>()?,
+        owners: f.get(8).map_or(Some(JASON), |o| o.parse().ok())?,
+        body: f.get(9).map_or(Some(Vec::new()), |b| b.split(',').map(control_from).collect())?,
     };
     (p.slot < CAPACITY
         && (18..=99).contains(&p.age)
-        && NAMES.contains(&p.name.as_str())
+        && is_name(&p.name)
         && p.model_key != 0
         && p.met_day < 1_000_000
         && matches!(f[4], "0" | "1")
+        && (1..=JASON | LUCIA).contains(&p.owners)
+        && p.body.len() <= 400
         && p.pos.iter().all(|v| v.is_finite() && v.abs() < 100_000.0)
         && (1..=400).contains(&p.pieces.len()))
     .then_some(p)
@@ -338,25 +420,50 @@ fn save_people(b: &Book) -> bool {
     true
 }
 
-// Native UI can keep label pointers beyond the card's lifetime. Allocate the fixed
-// name/area vocabulary once and use VISF's dynamic label ring for the visible date.
+pub const NAME_MAX: usize = 14;
+/// What a name can be made of besides letters and digits.
+pub const NAME_MARKS: &str = " -'.";
+
+/// Something the phone and the prompts can show, and that keeps the contact file readable.
+fn is_name(s: &str) -> bool {
+    (1..=NAME_MAX).contains(&s.len())
+        && s.starts_with(|c: char| c.is_ascii_alphabetic())
+        && !s.ends_with(' ')
+        && !s.contains("  ")
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || NAME_MARKS.contains(c))
+}
+
+/// Names that already belong to somebody the mod or the game knows.
+fn is_reserved(s: &str) -> bool {
+    ["Jason", "Lucia", "Mandy", "Partner"]
+        .into_iter()
+        .chain(PESTER_PROFILES.iter().map(|p| p.display_name))
+        .any(|n| n.eq_ignore_ascii_case(s))
+}
+
+// Native UI can keep label pointers beyond the card's lifetime. Allocate the texts of every
+// name once and use VISF's dynamic label ring for the visible date.
 struct Labels {
+    text: String,
     name: CString,
     matched: CString,
     invite: CString,
 }
-fn labels(i: usize) -> &'static Labels {
-    static LABELS: OnceLock<[Labels; NAMES.len()]> = OnceLock::new();
-    &LABELS.get_or_init(|| {
-        std::array::from_fn(|i| {
-            let name = NAMES[i];
-            Labels {
-                name: CString::new(name).unwrap(),
-                matched: CString::new(format!("Message {name} on WhatUp!")).unwrap(),
-                invite: CString::new(format!("Meet up with {name}?")).unwrap(),
-            }
-        })
-    })[i]
+fn labels(name: &str) -> &'static Labels {
+    static LABELS: OnceLock<Mutex<HashMap<String, &'static Labels>>> = OnceLock::new();
+    let mut all = LABELS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(l) = all.get(name) {
+        return l;
+    }
+    let text = |s: String| CString::new(s).unwrap_or_default();
+    let l: &'static Labels = Box::leak(Box::new(Labels {
+        text: name.to_owned(),
+        name: text(name.to_owned()),
+        matched: text(format!("Message {name} on WhatUp!")),
+        invite: text(format!("Meet up with {name}?")),
+    }));
+    all.insert(name.to_owned(), l);
+    l
 }
 
 pub fn details(slot: usize) -> Option<String> {
@@ -364,10 +471,51 @@ pub fn details(slot: usize) -> Option<String> {
         b.people.iter().find(|p| p.slot == slot).map(|p| {
             let (_, area) = nearest_spot(Vec3::new(p.pos[0], p.pos[1], p.pos[2]));
             format!(
-                "Met near {area} on {}. Press Y or Delete twice to remove.",
-                day_text(p.met_day)
+                "Met near {area} on {}.",
+                day_text(p.met_day),
             )
         })
+    })
+}
+
+/// Somebody saved on the phone in use.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Contact {
+    pub name: &'static str,
+    pub model_key: u64,
+    pub tex: u64,
+    pub age: u32,
+    /// The other phone has her too.
+    pub both: bool,
+}
+
+pub fn contact(name: &str, model_key: u64) -> Option<Contact> {
+    let me = bit(holder());
+    with_book(|b| {
+        b.people.iter().find(|p| p.model_key == model_key && p.name == name && p.is_listed(me)).map(|p| Contact {
+            name: static_name(&p.name),
+            model_key,
+            tex: SLOT_TEX[p.slot],
+            age: p.age,
+            both: p.owners == JASON | LUCIA,
+        })
+    })
+}
+
+/// Whose phone it is, and whose the other one is.
+pub fn phones() -> (&'static str, &'static str) {
+    let to = other(holder());
+    (other(to.0).1, to.1)
+}
+
+/// The line over her card, where there is room for all of it.
+pub fn card_line(slot: usize) -> Option<String> {
+    let met = details(slot)?;
+    with_book(|b| {
+        let p = b.people.iter().find(|p| p.slot == slot)?;
+        let both = if p.owners == JASON | LUCIA { "  \u{b7}  On both phones" } else { "" };
+        let own = if p.body.is_empty() { "" } else { "  \u{b7}  Own body saved" };
+        Some(format!("{}, {}  \u{b7}  {}{both}{own}", p.name, p.age, met.trim_end_matches('.')))
     })
 }
 
@@ -397,10 +545,9 @@ fn nearest_spot(p: Vec3) -> (Vec3, &'static str) {
 fn card(p: &Person) -> PesterProfile {
     let met = Vec3::new(p.pos[0], p.pos[1], p.pos[2]);
     let (spot, area) = nearest_spot(met);
-    let i = NAMES.iter().position(|n| *n == p.name).expect("validated contact name");
-    let l = labels(i);
+    let l = labels(&p.name);
     PesterProfile {
-        display_name: NAMES[i],
+        display_name: &l.text,
         display_name_cstr: &l.name,
         card_name_cstr: &l.name,
         occupation_cstr: if p.is_club {
@@ -408,7 +555,7 @@ fn card(p: &Person) -> PesterProfile {
         } else {
             c"Met on the street"
         },
-        bio_cstr: c"Press Y or Delete twice to remove.",
+        bio_cstr: c"The buttons are at the top of the screen.",
         matched_cstr: &l.matched,
         model_key: p.model_key,
         outfit_id: None,
@@ -444,12 +591,14 @@ fn nobody() -> PesterProfile {
 }
 
 fn refresh(b: &mut Book) {
-    let mut cards: Vec<PesterProfile> = b.people.iter().map(card).collect();
-    if cards.is_empty() {
-        cards.push(nobody());
-    }
-    pester::register_profile_labels(&cards);
-    b.roster = Some(Arc::from(cards));
+    b.roster = Some([JASON, LUCIA].map(|who| {
+        let mut cards: Vec<PesterProfile> = b.people.iter().filter(|p| p.is_listed(who)).map(card).collect();
+        if cards.is_empty() {
+            cards.push(nobody());
+        }
+        pester::register_profile_labels(&cards);
+        Arc::from(cards)
+    }));
 }
 
 fn with_book<R>(f: impl FnOnce(&mut Book) -> R) -> R {
@@ -464,6 +613,7 @@ fn with_book<R>(f: impl FnOnce(&mut Book) -> R) -> R {
                 for p in &people {
                     art::load(p.slot);
                 }
+                art::prepare();
                 b.people = people;
             }
             Err(e) => {
@@ -471,15 +621,21 @@ fn with_book<R>(f: impl FnOnce(&mut Book) -> R) -> R {
                 tracing::warn!("intimacy/strangers: contacts read-only: {e}");
             }
         }
-        tracing::info!("intimacy/strangers: {} saved", b.people.len());
+        tracing::info!(
+            "intimacy/strangers: {} saved, {} hidden (not confirmed as adults)",
+            b.people.len(),
+            b.people.iter().filter(|p| !p.is_adult()).count()
+        );
         refresh(&mut b);
     }
     f(&mut b)
 }
 
-/// Cards for the Strangers app, oldest first; never empty ("nobody yet" has `model_key == 0`).
+/// Cards for the Strangers app on the phone in use, called or met last at the end; never empty ("nobody yet" has
+/// `model_key == 0`).
 pub fn roster() -> Arc<[PesterProfile]> {
-    with_book(|b| b.roster.as_ref().expect("initialized roster").clone())
+    let who = holder() as usize;
+    with_book(|b| b.roster.as_ref().expect("initialized roster")[who].clone())
 }
 
 /// A WhatUp! reply can arrive after the deck has been closed, reordered or shortened.
@@ -491,6 +647,78 @@ pub fn chat_profile(cards: &[PesterProfile], slot: usize) -> Option<PesterProfil
         .iter()
         .find(|p| p.model_key != 0 && p.portrait_tex_id == SLOT_TEX[slot])
         .copied()
+}
+
+/// Puts her at the end of the list, which the phone shows first.
+fn move_last(b: &mut Book, i: usize) {
+    let p = b.people.remove(i);
+    b.people.push(p);
+}
+
+/// She was just called or met: first in the Strangers app from now on.
+pub fn contacted(slot: usize) {
+    let shown = pester::shown_card();
+    let moved = with_book(|b| {
+        let Some(i) = b.people.iter().position(|p| p.slot == slot).filter(|&i| i + 1 < b.people.len()) else {
+            return false;
+        };
+        move_last(b, i);
+        if !save_people(b) {
+            let p = b.people.pop().expect("just added");
+            b.people.insert(i, p);
+            return false;
+        }
+        refresh(b);
+        true
+    });
+    if moved {
+        pester::show_card_again(shown);
+    }
+}
+
+/// Gives her another name. `Ok` is the name she has now, `Err` says what is wrong with it.
+pub fn rename(tex: u64, wanted: &str) -> Result<&'static str, &'static str> {
+    let new = wanted.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !is_name(&new) {
+        return Err("A name starts with a letter and has up to 14 of them.");
+    }
+    if is_reserved(&new) {
+        return Err("Somebody else goes by that name.");
+    }
+    let shown = pester::shown_card();
+    let (old, key) = with_book(|b| rename_in(b, tex, &new, save_people))?;
+    let new = static_name(&new);
+    if old != new {
+        // The book is free again: these take their own locks.
+        crate::bootycall::renamed(old, new, key);
+        crate::phone::renamed(old, new, key);
+        crate::strangers_studio::renamed(old, new, key);
+        crate::fitting::renamed(old, new, key);
+        pester::show_card_again(shown);
+        tracing::info!("intimacy/strangers: {old} is called {new} now");
+    }
+    Ok(new)
+}
+
+fn rename_in(
+    b: &mut Book,
+    tex: u64,
+    new: &str,
+    save: impl Fn(&Book) -> bool,
+) -> Result<(&'static str, u64), &'static str> {
+    let i = slot_of_tex(tex)
+        .and_then(|s| b.people.iter().position(|p| p.slot == s))
+        .ok_or("This contact isn't there any more.")?;
+    if b.people.iter().enumerate().any(|(j, p)| j != i && p.name.eq_ignore_ascii_case(new)) {
+        return Err("Somebody on the phones already has that name.");
+    }
+    let old = std::mem::replace(&mut b.people[i].name, new.to_owned());
+    if old != new && !save(b) {
+        b.people[i].name = old;
+        return Err("That didn't save. Check the Strangers folder.");
+    }
+    refresh(b);
+    Ok((static_name(&old), b.people[i].model_key))
 }
 
 fn pick_name(taken: &HashSet<&str>, seed: u64) -> &'static str {
@@ -505,11 +733,16 @@ fn same_person(p: &Person, model_key: u64, pieces: &[Piece]) -> bool {
     p.model_key == model_key && p.pieces.len() == pieces.len() && p.pieces.iter().all(|x| pieces.contains(x))
 }
 
-/// Saves the woman Jason just picked up and returns the name she goes by from now on.
-pub fn remember(ped: usize, model_key: u64, pos: Vec3, is_club: bool) -> Option<&'static str> {
+fn static_name(name: &str) -> &'static str {
+    &labels(name).text
+}
+
+/// Saves the woman the player just picked up and returns the name she goes by from now on.
+pub fn remember(ped: usize, model_key: u64, pos: Vec3, is_club: bool, who: ActiveProtagonist) -> Option<&'static str> {
     if !enabled()
         || !pester::is_enabled()
         || !is_ped_live(ped)
+        || !crate::adults::is_confirmed(ped)
         || model_key == 0
         || ![pos.x, pos.y, pos.z].iter().all(|x| x.is_finite())
     {
@@ -526,7 +759,22 @@ pub fn remember(ped: usize, model_key: u64, pos: Vec3, is_club: bool) -> Option<
             return Err("Could not read contacts. Your original file was left alone.");
         }
         let (slot, name, fresh) = if let Some(i) = b.people.iter().position(|p| same_person(p, model_key, &pieces)) {
-            (b.people[i].slot, b.roster.as_ref().unwrap()[i].display_name, false)
+            let known = b.people[i].owners;
+            let (slot, name, fresh) = (b.people[i].slot, static_name(&b.people[i].name), known & bit(who) == 0);
+            if fresh || i + 1 < b.people.len() {
+                b.people[i].owners |= bit(who);
+                move_last(b, i);
+                if !save_people(b) {
+                    let mut p = b.people.pop().expect("just added");
+                    p.owners = known;
+                    b.people.insert(i, p);
+                    if fresh {
+                        return Err("Could not save this contact. Check the Strangers folder.");
+                    }
+                }
+                refresh(b);
+            }
+            (slot, name, fresh)
         } else {
             let Some(slot) = b.free_slot() else {
                 return Err(if b.people.len() == CAPACITY {
@@ -550,6 +798,8 @@ pub fn remember(ped: usize, model_key: u64, pos: Vec3, is_club: bool) -> Option<
                 met_day: since.as_secs() / 86_400,
                 pos: [pos.x, pos.y, pos.z],
                 pieces,
+                owners: bit(who),
+                body: Vec::new(),
             };
             if from_line(&to_line(&p)).is_none() {
                 return Err("Could not read this outfit.");
@@ -583,14 +833,127 @@ pub fn remember(ped: usize, model_key: u64, pos: Vec3, is_club: bool) -> Option<
     }
 }
 
+/// Swaps her photo. The game can keep a picture it already loaded, so the new one goes to a slot it
+/// hasn't shown yet: `Some(true)`. With none left it replaces the file for next time: `Some(false)`.
+pub fn replace_portrait(name: &str, model_key: u64, data: &[u8]) -> Option<bool> {
+    if !enabled() {
+        return None;
+    }
+    with_book(|b| {
+        if b.read_only {
+            return None;
+        }
+        let i = b.people.iter().position(|p| p.name == name && p.model_key == model_key)?;
+        let old = b.people[i].slot;
+        let Some(new) = b.free_slot() else {
+            return art::store_for_next_launch(old, data).then_some(false);
+        };
+        b.generation[new] = b.generation[new].wrapping_add(1);
+        if !art::clear(new) || !art::store(new, data) {
+            return None;
+        }
+        b.people[i].slot = new;
+        if !save_people(b) {
+            b.people[i].slot = old;
+            art::clear(new);
+            return None;
+        }
+        b.generation[old] = b.generation[old].wrapping_add(1);
+        art::clear(old);
+        refresh(b);
+        Some(true)
+    })
+}
+
+/// Puts her on the other phone too, or moves her there.
+pub fn hand_over(tex: u64, copy: bool) {
+    let Some(slot) = slot_of_tex(tex).filter(|&s| s < CAPACITY) else {
+        return;
+    };
+    let me = holder();
+    let (to, to_name) = other(me);
+    let result = with_book(|b| {
+        let i = b.people.iter().position(|p| p.slot == slot && p.owners & bit(me) != 0)?;
+        let (old, name) = (b.people[i].owners, static_name(&b.people[i].name));
+        let new = if copy { old | bit(to) } else { bit(to) };
+        if new == old {
+            return Some(format!("{to_name} already has {name}."));
+        }
+        b.people[i].owners = new;
+        if !copy {
+            // New on that phone: first in its list.
+            move_last(b, i);
+        }
+        if !save_people(b) {
+            let at = if copy { i } else { b.people.len() - 1 };
+            let mut p = b.people.remove(at);
+            p.owners = old;
+            b.people.insert(i, p);
+            return Some("That didn't save. Check the Strangers folder.".to_owned());
+        }
+        refresh(b);
+        tracing::info!("intimacy/strangers: {name} owners {old} -> {new}");
+        Some(if copy {
+            format!("{name} is on {to_name}'s phone too.")
+        } else {
+            format!("{name} was sent to {to_name}.")
+        })
+    });
+    if let Some(s) = result {
+        undress::request_toast("STRANGERS", &s, 3.5);
+    }
+}
+
+/// What she wears and her body from now on: every visit puts them back on.
+pub fn save_look(name: &str, model_key: u64, pieces: Vec<Piece>, body: Body) -> bool {
+    enabled()
+        && with_book(|b| {
+            let Some(i) = b.people.iter().position(|p| p.name == name && p.model_key == model_key) else {
+                return false;
+            };
+            let old = b.people[i].clone();
+            (b.people[i].pieces, b.people[i].body) = (pieces, body);
+            // Must read back as it is, and still be an adult with everything she has on now.
+            let ok = from_line(&to_line(&b.people[i])).is_some() && b.people[i].is_adult() && save_people(b);
+            if !ok {
+                b.people[i] = old;
+                return false;
+            }
+            refresh(b);
+            true
+        })
+}
+
+/// Her saved clothes and body.
+pub fn saved_look(name: &str, model_key: u64) -> Option<(Vec<Piece>, Body)> {
+    with_book(|b| {
+        b.people
+            .iter()
+            .find(|p| p.model_key == model_key && p.name == name && p.is_adult())
+            .map(|p| (p.pieces.clone(), p.body.clone()))
+    })
+}
+
 pub fn forget(tex: u64) {
     let Some(slot) = slot_of_tex(tex).filter(|&s| s < CAPACITY) else {
         return;
     };
+    let me = holder();
     let result = with_book(|b| {
         let Some(i) = b.people.iter().position(|p| p.slot == slot) else {
             return None;
         };
+        let left = b.people[i].owners & !bit(me);
+        if left != 0 {
+            // The other phone still has her: only this one forgets her.
+            let old = std::mem::replace(&mut b.people[i].owners, left);
+            if !save_people(b) {
+                b.people[i].owners = old;
+                return Some("The contact could not be removed.".to_owned());
+            }
+            refresh(b);
+            return Some(format!("{} was removed. {} still has her.", b.people[i].name, other(me).1));
+        }
         if b.read_only || !art::clear(slot) {
             return Some("Could not clear the portrait. Contact kept.".to_owned());
         }
@@ -617,15 +980,11 @@ pub fn on_companion_spawned(ped: usize, spec: &CompanionSpec) {
     if !enabled() || spec.outfit_id.is_some() || spec.is_male() {
         return;
     }
-    let pieces = with_book(|b| {
-        b.people
-            .iter()
-            .find(|p| p.model_key == spec.model_key && p.name == spec.display_name)
-            .map(|p| p.pieces.clone())
-    });
-    let (Some(pieces), Some(handle)) = (pieces, entity_handle(ped)) else {
+    let look = saved_look(spec.display_name, spec.model_key);
+    let (Some((pieces, body)), Some(handle)) = (look, entity_handle(ped)) else {
         return;
     };
+    crate::body::keep(ped, handle, body, pieces.clone());
     let next_ms = crate::now_ms() + 250;
     if let Ok(mut j) = JOB.lock() {
         *j = Some(LookJob {
@@ -641,12 +1000,21 @@ pub fn on_companion_spawned(ped: usize, spec: &CompanionSpec) {
     }
 }
 
-pub fn has_script_work() -> bool {
+/// Her saved look is still going on.
+pub fn is_dressing() -> bool {
     HAS_JOB.load(Ordering::Acquire)
 }
 
+pub fn has_script_work() -> bool {
+    HAS_JOB.load(Ordering::Acquire)
+        || crate::body::has_script_work()
+        || crate::fitting::has_script_work()
+        || crate::person_menu::has_script_work()
+        || crate::strangers_studio::has_script_work() || crate::strangers_photo::has_script_work()
+}
+
 /// `(pieces to take off, pieces to put on)` to turn `worn` into `saved`.
-fn look_steps(worn: &[Piece], saved: &[Piece]) -> (Vec<Piece>, Vec<Piece>) {
+pub fn look_steps(worn: &[Piece], saved: &[Piece]) -> (Vec<Piece>, Vec<Piece>) {
     let same =
         |a: &Piece, b: &Piece| a.item == b.item && undress::wear_variant(a.variant) == undress::wear_variant(b.variant);
     (
@@ -664,6 +1032,11 @@ fn look_steps(worn: &[Piece], saved: &[Piece]) -> (Vec<Piece>, Vec<Piece>) {
 
 /// Script thread, under the natives lock.
 pub fn pump_script_thread_locked(now_ms: u64) {
+    crate::strangers_photo::pump_script_thread_locked(now_ms);
+    crate::strangers_studio::pump_script_thread_locked(now_ms);
+    crate::fitting::pump_script_thread_locked(now_ms);
+    crate::body::pump_script_thread_locked(now_ms);
+    crate::person_menu::pump_script_thread_locked(now_ms);
     let Ok(mut guard) = JOB.try_lock() else { return };
     let finished = match guard.as_mut() {
         Some(job) if now_ms < job.next_ms => return,
@@ -732,6 +1105,9 @@ fn step_look_job(job: &mut LookJob, now_ms: u64) -> bool {
         .into_iter()
         .filter(|w| missing == 0 || ready.iter().any(|r| r.slot == w.slot))
         .collect();
+    for p in &ready {
+        unsafe { undress::allow_piece_locked(p.item, undress::wear_variant(p.variant)) };
+    }
     if let Err(e) = unsafe { undress::apply_contact_outfit_locked(job.ped, &off, &ready) } {
         tracing::warn!("intimacy/strangers: outfit request error={e}");
     }
@@ -757,8 +1133,56 @@ mod tests {
             is_club: true,
             met_day: 20_804,
             pos: [1407.91, -12.5, 7.4],
-            pieces: vec![piece(1, 0, 9), piece(0xFFFF_FFFF, 2, 8)],
+            pieces: vec![piece(1, 0, 9), piece(crate::adults_table::ADULT_HEADS[0], 2, 8)],
+            owners: JASON,
+            body: Vec::new(),
         }
+    }
+
+    #[test]
+    #[ignore = "reads the list named in VISF_TEST_PEOPLE"]
+    fn a_real_list_loads_whole() {
+        let path = std::env::var("VISF_TEST_PEOPLE").unwrap();
+        let lines = std::fs::read_to_string(&path).unwrap().lines().filter(|l| !l.trim().is_empty()).count();
+        let people = load_people(Path::new(&path)).unwrap();
+        assert_eq!(people.len(), lines);
+        for p in &people {
+            let items = p.pieces.iter().map(|x| x.item);
+            println!("{} owners={} {:?}", p.name, p.owners, crate::adults::check_lists(p.model_key, items));
+        }
+    }
+
+    #[test]
+    fn first_version_lists_are_jasons_and_stay_readable() {
+        assert_eq!(to_line(&person()).split('|').count(), 8);
+        for (owners, body, fields) in [(LUCIA, vec![], 9), (JASON | LUCIA, vec![], 9), (JASON, vec![(0x07608FB2, 0.25), (3, -0.5)], 10)] {
+            let p = Person { owners, body, ..person() };
+            assert_eq!(to_line(&p).split('|').count(), fields);
+            assert_eq!(from_line(&to_line(&p)), Some(p));
+        }
+        for bad in ["|0", "|4", "|x", "|1|1:9.0", "|1|1", "|1||"] {
+            assert_eq!(from_line(&format!("{}{bad}", to_line(&person()))), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn each_phone_shows_only_its_own_people() {
+        let mut b = Book::new();
+        for (slot, name, owners) in [(1, "Maya", JASON), (2, "Lena", LUCIA), (3, "Rosie", JASON | LUCIA)] {
+            b.people.push(Person { slot, name: name.into(), owners, ..person() });
+        }
+        refresh(&mut b);
+        let names = |who: usize| b.roster.as_ref().unwrap()[who].iter().map(|c| c.display_name).collect::<Vec<_>>();
+        assert_eq!((names(0), names(1)), (vec!["Maya", "Rosie"], vec!["Lena", "Rosie"]));
+    }
+
+    #[test]
+    fn someone_who_is_not_a_confirmed_adult_gets_no_card() {
+        let mut b = Book::new();
+        b.people.push(Person { pieces: vec![piece(1, 0, 9)], ..person() });
+        refresh(&mut b);
+        assert_eq!(b.roster.as_ref().unwrap()[0][0].model_key, 0);
+        assert_eq!(b.people.len(), 1);
     }
 
     #[test]
@@ -789,6 +1213,48 @@ mod tests {
         assert!(PESTER_PROFILES.iter().all(|p| !all.contains(p.display_name)));
         let taken: HashSet<&str> = NAMES[..10].iter().copied().collect();
         assert_eq!(pick_name(&taken, 4), NAMES[10]);
+    }
+
+    #[test]
+    fn names_people_type_are_checked() {
+        for good in ["Al", "Mary-Jane", "D'Arcy", "Dr. Rosie 2", "abcdefghijklmn", "Rosie"] {
+            assert!(is_name(good), "{good}");
+            let p = Person { name: good.into(), ..person() };
+            assert_eq!(from_line(&to_line(&p)), Some(p));
+        }
+        for bad in ["", " Rosie", "Rosie ", "A  b", "2Pac", "abcdefghijklmno", "a|b", "a\nb", "Zo\u{eb}"] {
+            assert!(!is_name(bad), "{bad:?}");
+        }
+        assert!(NAMES.iter().all(|n| is_name(n) && !is_reserved(n)));
+        assert!(is_reserved("mandy") && is_reserved(PESTER_PROFILES[0].display_name));
+    }
+
+    #[test]
+    fn a_new_name_shows_on_the_card_and_nobody_shares_one() {
+        let mut b = Book::new();
+        b.people.push(person());
+        b.people.push(Person { slot: 4, name: "Maya".into(), ..person() });
+        let (tex, saved) = (SLOT_TEX[3], |_: &Book| true);
+        assert!(rename_in(&mut b, tex, "maya", saved).is_err());
+        assert!(rename_in(&mut b, tex, "Roxy", |_| false).is_err());
+        assert_eq!(b.people[0].name, "Rosie");
+        assert_eq!(rename_in(&mut b, tex, "Roxy", saved), Ok(("Rosie", person().model_key)));
+        let c = b.roster.as_ref().unwrap()[0][0];
+        assert_eq!((c.display_name, c.matched_cstr.to_str()), ("Roxy", Ok("Message Roxy on WhatUp!")));
+        assert_eq!(rename_in(&mut b, tex, "ROXY", saved), Ok(("Roxy", person().model_key)));
+        assert!(rename_in(&mut b, SLOT_TEX[9], "Ann", saved).is_err());
+    }
+
+    #[test]
+    fn whoever_was_called_last_comes_first_on_the_phone() {
+        let mut b = Book::new();
+        for (slot, name) in [(1, "Maya"), (2, "Lena"), (3, "Rosie")] {
+            b.people.push(Person { slot, name: name.into(), ..person() });
+        }
+        move_last(&mut b, 0);
+        refresh(&mut b);
+        let names: Vec<_> = b.roster.as_ref().unwrap()[0].iter().map(|c| c.display_name).collect();
+        assert_eq!(names, ["Lena", "Rosie", "Maya"], "the phone opens on the last one");
     }
 
     #[test]
@@ -839,11 +1305,11 @@ mod tests {
         let mut b = Book::new();
         b.people.push(person());
         refresh(&mut b);
-        let old = Arc::downgrade(b.roster.as_ref().unwrap());
+        let old = Arc::downgrade(&b.roster.as_ref().unwrap()[0]);
         b.people.clear();
         refresh(&mut b);
         assert!(old.upgrade().is_none());
-        assert_eq!(b.roster.unwrap()[0].model_key, 0);
+        assert_eq!(b.roster.unwrap()[0][0].model_key, 0);
     }
 
     #[test]

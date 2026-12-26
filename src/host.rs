@@ -10,12 +10,45 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 /// trampoline to the original in `original`.
 pub type DetourFn = fn(target: usize, entry: &[u8], rip_rel: &[usize], hook: usize, original: &AtomicUsize) -> Result<(), String>;
 
+/// Hooks `target` through the calls that lead to it (`sites`), leaving the function untouched.
+/// `direct` receives a way into the original that skips other mods' hooks on its entry.
+pub type CallSitesFn =
+    fn(target: usize, entry: &[u8], sites: &[usize], hook: usize, direct: Option<&AtomicUsize>) -> Result<(), String>;
+
+/// Hooks the last release of `lock` in the game's release routine at `target`, past the bytes
+/// other mods compare.
+pub type UnlockTailFn = fn(target: usize, lock: usize, hook: usize, original: &AtomicUsize) -> Result<(), String>;
+
 static DETOUR: OnceLock<DetourFn> = OnceLock::new();
+static CALL_SITES: OnceLock<CallSitesFn> = OnceLock::new();
+static UNLOCK_TAIL: OnceLock<UnlockTailFn> = OnceLock::new();
 static TITLE_TLS_INDEX: AtomicU32 = AtomicU32::new(u32::MAX);
 
 /// Stores the host's detour helper (once; later calls keep the first).
 pub fn set_detour(detour: DetourFn) {
     let _ = DETOUR.set(detour);
+}
+
+/// Stores the host's two hook helpers that leave function entries untouched.
+pub fn set_quiet_hooks(call_sites: CallSitesFn, unlock_tail: UnlockTailFn) {
+    let _ = CALL_SITES.set(call_sites);
+    let _ = UNLOCK_TAIL.set(unlock_tail);
+}
+
+/// See [`CallSitesFn`]. On `Err` nothing was changed, so the caller can fall back to `detour`.
+pub fn call_sites(
+    target: usize,
+    entry: &[u8],
+    sites: &[usize],
+    hook: usize,
+    direct: Option<&AtomicUsize>,
+) -> Result<(), String> {
+    CALL_SITES.get().ok_or("the host has no call-site helper")?(target, entry, sites, hook, direct)
+}
+
+/// See [`UnlockTailFn`]. On `Err` nothing was changed, so the caller can fall back to `detour`.
+pub fn unlock_tail(target: usize, lock: usize, hook: usize, original: &AtomicUsize) -> Result<(), String> {
+    UNLOCK_TAIL.get().ok_or("the host has no release-hook helper")?(target, lock, hook, original)
 }
 
 /// Stores the mapped title's TLS slot index (provided by `xinput1_4.dll` or `larp-loader`).

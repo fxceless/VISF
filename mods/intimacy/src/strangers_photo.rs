@@ -5,6 +5,8 @@
 use crate::math::Vec3;
 use crate::rva::{self, entity_bone_world_pos, entity_handle, is_ped_live, local_player_ped};
 use crate::strangers_frame::{self, GameWindow};
+use crate::strangers_light::{self, Grade};
+use crate::strangers_studio::{FOV, Framing, clear_framing, frame};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -22,13 +24,23 @@ struct Shot {
     start: u64,
     first_frame: Option<u64>,
     frames: u32,
-    angle: f32,
+    framing: Framing,
     requested: bool,
 }
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 static SHOT: Mutex<Option<Shot>> = Mutex::new(None);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+const HOLD_LIMIT_MS: u64 = 3_200;
+/// From the first framed picture to the photo: a message that was still up has slid away by then.
+const SETTLE_MS: u64 = 900;
+static HELD: Mutex<Option<(usize, u32, u64)>> = Mutex::new(None);
+static HOLDING: AtomicBool = AtomicBool::new(false);
+
+/// A first photo is being taken.
+pub fn is_active() -> bool {
+    ACTIVE.load(Ordering::Acquire)
+}
 
 pub fn cancel() {
     if let Ok(mut guard) = SHOT.lock() {
@@ -45,10 +57,7 @@ pub fn start(ped: usize, slot: usize, generation: u64) {
     let Some(handle) = entity_handle(ped) else { return };
     // The adoption pump runs under the script lock. Keep world probes out of the camera hook.
     let Some((head, viewer)) = heads(ped) else { return };
-    let Some(angle) = [0.48, -0.48, 0.85, -0.85].into_iter().find(|&a| {
-        frame_portrait(head, viewer, a)
-            .is_some_and(|(pos, at)| rva::probe_world_ray(at, pos, rva::WORLD_PROBE_FLAGS_MAP_AND_PROPS).is_none())
-    }) else {
+    let Some(framing) = clear_framing(head, viewer) else {
         tracing::info!("intimacy/strangers: no clear portrait angle, contact retained");
         return;
     };
@@ -63,10 +72,41 @@ pub fn start(ped: usize, slot: usize, generation: u64) {
         start: crate::now_ms(),
         first_frame: None,
         frames: 0,
-        angle,
+        framing,
         requested: false,
     });
     ACTIVE.store(true, Ordering::Release);
+    drop(guard);
+    crate::undress::hold_toasts();
+    // She would already be walking after Jason. The adoption pump holds the natives lock.
+    if let Ok(mut held) = HELD.lock() {
+        unsafe { rva::freeze_entity_locked(ped, true) };
+        *held = Some((ped, handle, crate::now_ms()));
+        HOLDING.store(true, Ordering::Release);
+    }
+}
+
+/// She stands still for the first photo and has to be let go.
+pub fn has_script_work() -> bool {
+    HOLDING.load(Ordering::Acquire)
+}
+
+/// Script thread, under the natives lock.
+pub fn pump_script_thread_locked(now: u64) {
+    if !HOLDING.load(Ordering::Acquire) {
+        return;
+    }
+    let Ok(mut held) = HELD.lock() else { return };
+    if let Some((ped, handle, since)) = *held {
+        if ACTIVE.load(Ordering::Acquire) && now.saturating_sub(since) < HOLD_LIMIT_MS {
+            return;
+        }
+        if is_ped_live(ped) && entity_handle(ped) == Some(handle) {
+            unsafe { rva::freeze_entity_locked(ped, false) };
+        }
+    }
+    *held = None;
+    HOLDING.store(false, Ordering::Release);
 }
 
 fn finish(id: u64) -> bool {
@@ -79,13 +119,43 @@ fn finish(id: u64) -> bool {
     true
 }
 
+/// The middle of the game window as a phone picture.
+fn grab(window: GameWindow) -> Option<Vec<u8>> {
+    strangers_frame::capture(window).map(print)
+}
+
+/// A captured picture, lit and sharpened, as the phone stores it.
+pub fn print(mut rgb: Vec<[u8; 3]>) -> Vec<u8> {
+    develop(&mut rgb);
+    tile(&encode_bc1(&rgb))
+}
+
+fn luma(p: [u8; 3]) -> f32 {
+    0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32
+}
+
+/// The finish: everything gets a little sharper. Less so in a dark picture, where it would only bring out
+/// the noise.
+fn develop(rgb: &mut [[u8; 3]]) {
+    let mean = rgb.iter().map(|&p| luma(p)).sum::<f32>() / rgb.len() as f32;
+    let amount = 0.55 * (mean / 45.0).clamp(0.4, 1.0);
+    let src = rgb.to_vec();
+    for y in 1..H - 1 {
+        for x in 1..W - 1 {
+            let i = y * W + x;
+            let around = (luma(src[i - 1]) + luma(src[i + 1]) + luma(src[i - W]) + luma(src[i + W])) / 4.0;
+            let d = ((luma(src[i]) - around) * amount).clamp(-18.0, 18.0);
+            rgb[i] = src[i].map(|v| (v as f32 + d + 0.5).clamp(0.0, 255.0) as u8);
+        }
+    }
+}
+
 fn take(shot: Shot) {
-    let rgb = strangers_frame::capture(shot.window);
+    let bytes = grab(shot.window);
     if !finish(shot.id) {
         return;
     }
-    if let Some(rgb) = rgb {
-        let bytes = tile(&encode_bc1(&rgb));
+    if let Some(bytes) = bytes {
         if crate::strangers::store_portrait(shot.slot, shot.generation, &bytes) {
             tracing::info!("intimacy/strangers: saved game-frame portrait in slot {}", shot.slot);
             return;
@@ -97,24 +167,10 @@ fn take(shot: Shot) {
     );
 }
 
-const FOV: f32 = 45.0;
-const PORTRAIT_DISTANCE: f32 = 1.55;
 fn heads(ped: usize) -> Option<(Vec3, Vec3)> {
     let tag = crate::math::joaat32("SKEL_Head");
-    let viewer = local_player_ped().filter(|&p| is_ped_live(p) && rva::is_jason_ped(p))?;
+    let viewer = local_player_ped().filter(|&p| is_ped_live(p) && rva::is_protagonist_ped(p))?;
     Some((entity_bone_world_pos(ped, tag)?, entity_bone_world_pos(viewer, tag)?))
-}
-
-fn frame_portrait(head: Vec3, viewer: Vec3, angle: f32) -> Option<(Vec3, Vec3)> {
-    let flat = Vec3::new(viewer.x - head.x, viewer.y - head.y, 0.0);
-    let d = flat.len_sq().sqrt();
-    if !(0.3..=8.0).contains(&d) || !head.z.is_finite() || !viewer.z.is_finite() {
-        return None;
-    }
-    let dir = flat.scale(1.0 / d).rotate_z(angle);
-    let pos = head.add(dir.scale(PORTRAIT_DISTANCE)).add(Vec3::new(0.0, 0.0, 0.04));
-    let at = head.add(Vec3::new(0.0, 0.0, -0.24));
-    Some((pos, at))
 }
 
 /// Called by the native camera hook. Require a live subject and consecutive framed updates
@@ -132,7 +188,7 @@ pub fn camera(scene_active: bool) -> Option<(Vec3, Vec3, f32)> {
         || rva::is_game_paused()
         || rva::is_on_mission()
         || rva::is_cellphone_active()
-        || now.saturating_sub(shot.start) > 1600
+        || now.saturating_sub(shot.start) > 2400
         || !is_ped_live(shot.ped)
         || entity_handle(shot.ped) != Some(shot.handle)
         || rva::is_ped_dead_or_dying(shot.ped)
@@ -151,13 +207,13 @@ pub fn camera(scene_active: bool) -> Option<(Vec3, Vec3, f32)> {
         finish(shot.id);
         return None;
     };
-    let Some((pos, at)) = frame_portrait(head, viewer, shot.angle) else {
+    let Some((pos, at)) = frame(head, viewer, shot.framing) else {
         finish(shot.id);
         return None;
     };
     let initial = *shot.first_frame.get_or_insert(now);
     shot.frames += 1;
-    let trigger = !shot.requested && shot.frames >= 6 && now.saturating_sub(initial) >= 240;
+    let trigger = !shot.requested && shot.frames >= 20 && now.saturating_sub(initial) >= SETTLE_MS;
     shot.requested |= trigger;
     {
         let mut guard = SHOT.try_lock().ok()?;
@@ -307,6 +363,77 @@ fn tile(blocks: &[u8]) -> Vec<u8> {
     out
 }
 
+fn unpack(c: u16) -> [f32; 3] {
+    [(c >> 11) as f32 * 255.0 / 31.0, (c >> 5 & 63) as f32 * 255.0 / 63.0, (c & 31) as f32 * 255.0 / 31.0]
+}
+
+fn pack(p: [f32; 3]) -> u16 {
+    let q = |v: f32, top: f32| (v.clamp(0.0, 255.0) * top / 255.0 + 0.5) as u16;
+    q(p[0], 31.0) << 11 | q(p[1], 63.0) << 5 | q(p[2], 31.0)
+}
+
+pub fn is_skin([r, g, b]: [f32; 3]) -> bool {
+    let (wide, hue) = (r - b, (g - b) / (r - b).max(0.001) * 60.0);
+    r > 20.0 && r >= g && g >= b && (8.0..38.0).contains(&hue) && (0.22..0.72).contains(&(wide / r))
+}
+
+/// A stored picture as the phone shows it: older ones get the soft, warm light new ones are saved with. What
+/// has it already stays exactly as it is.
+/// Only the two colours of every block change.
+pub fn styled(stored: &[u8]) -> Box<[u8]> {
+    let mut out: Box<[u8]> = stored.into();
+    if stored.len() != RAW_LEN {
+        return out;
+    }
+    let block = |o: usize| {
+        let c = |i: usize| u16::from_le_bytes([stored[o + i], stored[o + i + 1]]);
+        (c(0), c(2), u32::from_le_bytes([stored[o + 4], stored[o + 5], stored[o + 6], stored[o + 7]]))
+    };
+    let scene = |c: [f32; 3]| strangers_light::from_sdr(c.map(strangers_light::uncode));
+    // Some of the blocks, and where she stands: the light with the number of dots that have it.
+    let (mut middle, mut all) = (Vec::new(), Vec::new());
+    for y in (0..H / 4).step_by(2) {
+        for x in (0..W / 4).step_by(2) {
+            let (a, b, dots) = block(tiled_offset(x, y));
+            let (ca, cb) = (unpack(a), unpack(b));
+            let mix = |t: f32| std::array::from_fn(|i| ca[i] + (cb[i] - ca[i]) * t);
+            let four = a > b;
+            let colours = [ca, cb, mix(if four { 1.0 / 3.0 } else { 0.5 }), if four { mix(2.0 / 3.0) } else { [0.0; 3] }];
+            let her = (H / 32..H * 7 / 32).contains(&y) && (W / 16..W * 3 / 16).contains(&x);
+            for (i, c) in (0u32..).zip(colours) {
+                let n = (0..16).filter(|d| dots >> (d * 2) & 3 == i).count();
+                if n > 0 {
+                    let s = (scene(c), n as f32);
+                    all.push(s);
+                    middle.extend(her.then_some(s));
+                }
+            }
+        }
+    }
+    let Some(grade) = Grade::of(&middle, &all, true) else { return out };
+    let give = |c: u16| pack(grade.give(scene(unpack(c))).map(strangers_light::code));
+    for o in (0..RAW_LEN).step_by(8) {
+        let (a, b, mut dots) = block(o);
+        let (mut na, mut nb) = (give(a), give(b));
+        // Which of the two is larger is also the block's kind, so it has to stay that way.
+        if a > b {
+            if na < nb {
+                std::mem::swap(&mut na, &mut nb);
+                dots ^= 0x5555_5555;
+            } else if na == nb {
+                dots = 0;
+            }
+        } else if na > nb {
+            std::mem::swap(&mut na, &mut nb);
+            dots ^= !(dots >> 1) & 0x5555_5555;
+        }
+        out[o..o + 2].copy_from_slice(&na.to_le_bytes());
+        out[o + 2..o + 4].copy_from_slice(&nb.to_le_bytes());
+        out[o + 4..o + 8].copy_from_slice(&dots.to_le_bytes());
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,6 +446,104 @@ mod tests {
                 let o = tiled_offset(x, y);
                 assert_eq!(o % 8, 0);
                 assert!(!std::mem::replace(&mut seen[o / 8], true));
+            }
+        }
+    }
+
+    #[test]
+    fn the_finish_sharpens_and_keeps_the_light() {
+        let mean = |v: &[[u8; 3]]| v.iter().map(|&p| luma(p)).sum::<f32>() / v.len() as f32;
+        for c in [[14, 10, 8], [150, 130, 110], [0, 0, 0]] {
+            let mut flat = vec![c; W * H];
+            develop(&mut flat);
+            assert!(flat.iter().all(|&p| p == c));
+        }
+        let mut line: Vec<[u8; 3]> = (0..W * H).map(|i| if i % W < W / 2 { [60; 3] } else { [120; 3] }).collect();
+        let before = mean(&line);
+        develop(&mut line);
+        let at = |x: usize| line[W * 9 + x][0];
+        assert!(at(W / 2 - 1) < 60 && at(W / 2) > 120 && (mean(&line) - before).abs() < 1.0);
+    }
+
+    /// The dots of a stored picture, in the order of its blocks.
+    fn dots(stored: &[u8]) -> Vec<[f32; 3]> {
+        let mut out = Vec::new();
+        for b in stored.chunks_exact(8) {
+            let c = [u16::from_le_bytes([b[0], b[1]]), u16::from_le_bytes([b[2], b[3]])];
+            let (p, q) = (unpack(c[0]), unpack(c[1]));
+            let mix = |t: f32| std::array::from_fn(|i| p[i] + (q[i] - p[i]) * t);
+            let four = c[0] > c[1];
+            let last = if four { mix(2.0 / 3.0) } else { [0.0; 3] };
+            let all = [p, q, mix(if four { 1.0 / 3.0 } else { 0.5 }), last];
+            let i = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
+            out.extend((0..16).map(|d| all[(i >> (d * 2) & 3) as usize]));
+        }
+        out
+    }
+
+    fn bright(p: [f32; 3]) -> f32 {
+        0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]
+    }
+
+    #[test]
+    fn phone_gives_every_picture_the_same_light_and_keeps_every_block_as_it_is() {
+        let light = |v: &[[f32; 3]], share: f32| {
+            let mut l: Vec<f32> = v.iter().map(|&p| bright(p)).collect();
+            l.sort_by(f32::total_cmp);
+            l[((l.len() - 1) as f32 * share) as usize]
+        };
+        // Skin with a soft gradient: at night, in the evening under a street light, and in the sun.
+        let picture = |top: usize| -> Vec<u8> {
+            let rgb: Vec<[u8; 3]> = (0..W * H)
+                .map(|i| {
+                    let v = (top / 3 + (i / W) * top * 2 / 3 / H + (i / W % 7) * top / 60) as u8;
+                    [v, v / 5 * 3, v / 2]
+                })
+                .collect();
+            tile(&encode_bc1(&rgb))
+        };
+        for top in [45, 120, 150, 230] {
+            let before = picture(top);
+            let after = styled(&before);
+            assert_eq!(after.len(), before.len());
+            let (was, is) = (light(&dots(&before), 0.5), light(&dots(&after), 0.5));
+            assert!((57.0..92.0).contains(&is), "{top}: {was} {is}");
+            // Twice is the same as once, as for a photo that was saved like that.
+            let again = light(&dots(&styled(&after)), 0.5);
+            assert!((again - is).abs() < 3.0, "{top}: {is} {again}");
+        }
+        // The one the look is taken from isn't touched.
+        let evening = picture(120);
+        assert_eq!(*styled(&evening), *evening);
+        let black = vec![0u8; RAW_LEN];
+        assert_eq!(*styled(&black), *black);
+        // A see-through dot stays one, and two colours that become one stay what they were.
+        let mut odd = picture(60);
+        odd[..8].copy_from_slice(&[1, 0, 2, 0, 0b1110_0100, 0, 0, 0]);
+        odd[8..16].copy_from_slice(&[0xFF, 0xFF, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+        let after = styled(&odd);
+        let c = |o: usize| u16::from_le_bytes([after[o], after[o + 1]]);
+        assert!(c(0) <= c(2) && after[4] >> 6 == 3);
+        assert!(c(8) > c(10) || after[12..16] == [0; 4]);
+        assert_eq!(*styled(&[1, 2, 3]), [1, 2, 3]);
+    }
+
+    #[test]
+    fn skin_is_told_from_the_rest() {
+        assert!(is_skin([150.0, 105.0, 80.0]) && is_skin([70.0, 45.0, 34.0]));
+        assert!(!is_skin([14.0, 14.0, 16.0]) && !is_skin([90.0, 90.0, 90.0]) && !is_skin([60.0, 90.0, 200.0]));
+    }
+
+    /// `VISF_TEST_PEOPLE`: the player's list; its pictures are only read. Writes them as the phone shows them.
+    #[test]
+    #[ignore = "requires saved photos, writes to VISF_PANEL_OUT"]
+    fn draw_photo_look() {
+        let dir = std::path::PathBuf::from(std::env::var("VISF_TEST_PEOPLE").unwrap());
+        let out = std::env::var("VISF_PANEL_OUT").unwrap();
+        for f in std::fs::read_dir(dir.parent().unwrap()).unwrap().flatten() {
+            let name = f.file_name().into_string().unwrap();
+            if name.starts_with("portrait-") && name.ends_with(".bc1") {
+                std::fs::write(format!("{out}/{name}"), styled(&std::fs::read(f.path()).unwrap())).unwrap();
             }
         }
     }
@@ -341,15 +566,5 @@ mod tests {
             let got = from565(if (idx >> (2 * i)) & 3 == 0 { c0 } else { c1 });
             assert!((0..3).all(|c| (got[c] - want[c]).abs() < 14.0), "{got:?} vs {want:?}");
         }
-    }
-
-    #[test]
-    fn portrait_centres_the_face_above_the_midline() {
-        let a = Vec3::new(0.0, 0.0, 1.64);
-        let b = Vec3::new(0.0, 1.5, 1.82);
-        let (pos, at) = frame_portrait(a, b, 0.48).unwrap();
-        let half = pos.dist(at) * (0.5 * FOV.to_radians()).tan() * 0.8;
-        assert!(at.z + half > a.z + 0.16 && at.z < a.z && pos.x.abs() > 0.55);
-        assert!(frame_portrait(a, a, 0.48).is_none());
     }
 }

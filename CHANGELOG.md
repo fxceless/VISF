@@ -1,5 +1,40 @@
 # VISF Changelog
 
+## Unreleased
+
+### Strangers for Lucia, and a changing room
+
+- Lucia has her own **Strangers** list and can flirt with women on the street and in the club. A contact can be sent or copied between Jason's and Lucia's phones.
+- **Change outfit & body** on a card opens a changing room, laid out like the game's own wardrobe, the next time she is with you: the game's sections in its order, **Wear Style**, **Show / Hide T-Shirt**, and sliders for her body. Her look is saved and comes back on every visit.
+- **Rename** a contact from her card (L3 / N). **Remove** shows a red warning, and its button waits three seconds.
+- Look at a saved contact who is with you, or focus on her with LT from any distance, and press **R3 / O** for a small menu: new photo, outfit and body, rename, send, copy, remove.
+- Whoever you called or met last is the first card in the Strangers app.
+- **Light** (RT / L) puts a lamp in front of her for a photo or in the changing room: off, low, medium and high, and three much stronger ones for the day.
+- In the changing room **X / F** takes off what she wears in that place, her own clothes too. Underwear is shown without what goes over it, and **Y / R** chooses between wearing it under the skirt, pants or dress and without them. Pants, shorts and skirts replace each other.
+- The body sliders have the names of what they change (breasts bigger, hip width, thigh muscle and so on). All 56 controls have a slider of their own, so "more" and "less" of something can be mixed. The body page shows her without clothes; **X / F** shows them again. Which control is which: SixNG's reading of the game's body shapes, through Modmee (GPL-3.0).
+- **Options**, **Flirt** and **Spend Time** stay on the screen while LT is held on somebody. The game used to hide them for that time.
+- New photos get soft, warm evening light with her well lit, and older ones are shown like that too. Saved photos stay as they are, and one that already looks like that is shown unchanged. **Photo Look** in the settings turns it off for older ones.
+- Move and turn people for a new photo: the D-pad (arrow keys) moves them, away from a wall or from you, and **LB / RB** (Q / E) turns them. The camera comes along. They stop at walls, furniture and ledges.
+- **Scene Faces**: both people smile and laugh during a scene, and **LB + LT** or **H** changes the face. Faces ease from one to the next: they used to snap when the position changed or one sound cut off another.
+- **Scene Lights**: 13 lights around you during a scene, low and high on every side, that move with you. They are off at first; **LB + RT** or **G** goes through low, medium, high, very high and off, and the settings have it too.
+- The left stick (Z / X) moves the camera up and down for a new photo and in the changing room.
+- **Wearing Now**, first under Accessories in the changing room, lists everything she has on, her own things too, and **X / F** takes it off.
+- Fixed clothes going on and off again and again in the changing room. The game takes headphones off for some hats and the other way round, and the mod kept putting the older one back. Now the one chosen last stays on, and headphones that were taken off stay off when the game puts a model's own ones back.
+- **Face** (Y / R) for a new photo: smile, big smile, laugh, smirk, wink, kiss or normal. She doesn't blink in the picture.
+- A new photo starts with **golden light** from three sides, stronger by day than at night. RT / L goes on to the other lights.
+- Both people are quiet while a photo is set up, so what they say isn't written over it, and the map's pin is painted over.
+- Fixed photos taken with HDR on, which came out far too bright, or dim and flat. The mod takes the HDR picture back through the game's own HDR curve and out through its normal one, so a photo looks as it does without HDR. The game's setting isn't touched. Photos that are burnt out already have to be taken again.
+- One press on an Xbox controller counts once. The title passes the same press on a little later, and a short tap could change the camera or the position twice.
+- Messages wait until a photo is taken, so they are no longer in the picture.
+- A new photo is taken the moment you press the button, and you can go on while it is saved. It used to hide the buttons and wait half a second first, and to ignore a press while she was still turning.
+- Holding Shift while typing a new name always gives a capital letter. At the start of a word it used to give a small one.
+- She stands still in the changing room and for a new photo. **Pose** (LT / T) opens a list of poses, emotes and dances from the game. Emotes repeat until another one is picked, or the same one again; Y / R switches between a frozen and a moving pose.
+- **Flirt** goes to the person you focus on with LT, or without LT to the one in the middle of the screen. It used to pick the closest one in front of you. **Flirt** and **Spend Time** also work from a distance while you focus on the person, and focusing on another guest makes the prompts about her.
+- Fixed people staying pinned in place after they were let go: a hold is now always taken and released outside of any game script. The game files a hold under the script that is running, so one taken in one script and released in another stayed for good. This also works under launchers that move the game's thread storage.
+- Up to 52 contacts (was 31). Cards scroll with Up / Down or the mouse wheel, and the left stick only walks. A bar over the card shows who she is and what every button does.
+- Portraits are sharper, wait for the picture to settle, and are brightened when it is dark. Photos taken before stay as they are until you retake them.
+- Flirting, contacts, scenes, clubs and escorts check the person against the game's adult and child models, heads and clothes. Anyone who can't be confirmed as an adult is refused.
+
 ## v0.1.33-wip (2026-12-24)
 
 ### Lucia’s phone

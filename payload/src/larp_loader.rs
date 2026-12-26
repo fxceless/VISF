@@ -590,6 +590,174 @@ pub unsafe fn call_site(target: usize, old: &[u8; 5], hook: usize) -> Result<(),
     Ok(())
 }
 
+/// Reserves `need` bytes on a relay page within reach of `target` (the page stays read/execute
+/// between writes) and returns `(page, address)`.
+fn reserve_near(target: usize, need: usize) -> Result<(usize, usize), String> {
+    let mut pages = PAGES.lock().unwrap_or_else(|e| e.into_inner());
+    let need = need.next_multiple_of(16);
+    let serves = |&(page, used): &(usize, usize)| page.abs_diff(target) <= REACH && used + need <= PAGE;
+    let index = match pages.iter().position(serves) {
+        Some(i) => i,
+        None => {
+            let page = alloc_near(target)?;
+            pages.push((page, 0));
+            pages.len() - 1
+        }
+    };
+    let (page, used) = pages[index];
+    pages[index].1 = used + need;
+    Ok((page, page + used))
+}
+
+/// Writes `bytes` over code at `at`, whose protection is put back afterwards.
+unsafe fn write_code(at: usize, bytes: &[u8]) -> Result<(), String> {
+    unsafe {
+        let mut old = 0u32;
+        if VirtualProtect(at as *const _, bytes.len(), PAGE_EXECUTE_READWRITE, &mut old) == 0 {
+            return Err(format!("VirtualProtect({at:#x}) failed"));
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, bytes.len());
+        VirtualProtect(at as *const _, bytes.len(), old, &mut old);
+        FlushInstructionCache(GetCurrentProcess(), at as *const _, bytes.len());
+    }
+    Ok(())
+}
+
+/// Writes a finished stub to its reserved place on a relay page.
+unsafe fn write_stub(page: usize, at: usize, bytes: &[u8]) -> Result<(), String> {
+    unsafe {
+        let mut old = 0u32;
+        if VirtualProtect(page as *const _, PAGE, PAGE_EXECUTE_READWRITE, &mut old) == 0 {
+            return Err(format!("VirtualProtect(relay {page:#x}) failed"));
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, bytes.len());
+        VirtualProtect(page as *const _, PAGE, PAGE_EXECUTE_READ, &mut old);
+        FlushInstructionCache(GetCurrentProcess(), at as *const _, bytes.len());
+    }
+    Ok(())
+}
+
+fn rel32(from_end: usize, to: usize) -> Result<[u8; 4], String> {
+    i32::try_from(to as i64 - from_end as i64)
+        .map(i32::to_le_bytes)
+        .map_err(|_| format!("{to:#x} out of rel32 reach of {from_end:#x}"))
+}
+
+/// Hooks a function without touching the function: redirects every direct `call`/`jmp rel32` that
+/// leads to `target` (listed in `sites`) to `hook`. Other mods can then check and hook the entry
+/// itself; `hook` calls `target` as the original, so their hooks still run.
+///
+/// With `direct`, also builds a private way into the original that skips whatever sits on the
+/// entry (`entry` must be whole, position-independent instructions).
+///
+/// All sites are checked before the first byte is written: on `Err` nothing was changed.
+///
+/// # Safety
+/// Same contract as `detour`: called before the title starts executing.
+pub unsafe fn call_sites(
+    target: usize,
+    entry: &[u8],
+    sites: &[usize],
+    hook: usize,
+    direct: Option<&AtomicUsize>,
+) -> Result<(), String> {
+    if sites.is_empty() || entry.len() > MAX_DISPLACED {
+        return Err("no call sites, or too many entry bytes".into());
+    }
+    for &at in sites {
+        if !is_committed_exec(at, 5) {
+            return Err(format!("call site {at:#x} is not code"));
+        }
+        let b = unsafe { std::slice::from_raw_parts(at as *const u8, 5) };
+        let to = (at + 5).wrapping_add_signed(i32::from_le_bytes([b[1], b[2], b[3], b[4]]) as isize);
+        if !matches!(b[0], 0xE8 | 0xE9) || to != target {
+            return Err(format!("call site {at:#x} does not lead to {target:#x}"));
+        }
+    }
+    let (page, relay) = reserve_near(target, SLOT)?;
+    let mut rels = Vec::with_capacity(sites.len());
+    for &at in sites {
+        rels.push(rel32(at + 5, relay)?);
+    }
+    let mut code = Vec::with_capacity(SLOT);
+    code.extend_from_slice(&JUMP);
+    code.extend_from_slice(&(hook as u64).to_le_bytes());
+    code.extend_from_slice(entry);
+    code.extend_from_slice(&JUMP);
+    code.extend_from_slice(&((target + entry.len()) as u64).to_le_bytes());
+    unsafe { write_stub(page, relay, &code)? };
+    if let Some(d) = direct {
+        d.store(relay + JUMP_LEN, Ordering::Release);
+    }
+    for (&at, rel) in sites.iter().zip(&rels) {
+        // A failed VirtualProtect leaves that one call going straight to the original.
+        unsafe { write_code(at + 1, rel)? };
+    }
+    Ok(())
+}
+
+/// The game's recursive-lock release (1.0.2.1), whole. Its last jump goes to the wake-up routine.
+///
+/// ```text
+/// 00 mov rax,[rcx]        06 jnz 32h (still held: return)     12 lea r9d,[rax-1]
+/// 03 dec [rcx+10h]        08 mov r8,FFFFFFFF00000000h         16 mov rdx,rax   19 or r9,r8
+/// 1C lock cmpxchg [rcx],r9   21 cmp rdx,rax   24 jnz 12h   26 test edx,-2   2C jnz wake   32 ret
+/// ```
+pub const UNLOCK_CODE: [u8; 0x2E] = [
+    0x48, 0x8B, 0x01, 0xFF, 0x49, 0x10, 0x75, 0x2A, 0x49, 0xB8, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x44,
+    0x8D, 0x48, 0xFF, 0x48, 0x89, 0xC2, 0x4D, 0x09, 0xC1, 0xF0, 0x4C, 0x0F, 0xB1, 0x09, 0x48, 0x39, 0xC2, 0x75, 0xEC,
+    0xF7, 0xC2, 0xFE, 0xFF, 0xFF, 0xFF, 0x0F, 0x85,
+];
+const UNLOCK_LAST: usize = 0x12;
+const UNLOCK_WAKE: usize = 0x26;
+const UNLOCK_RET: usize = 0x32;
+
+/// Hooks the last release of one lock, leaving the first 18 bytes of the release routine as they
+/// are (other mods compare them). `hook(lock)` runs when the count of `lock` has just reached
+/// zero while this thread still owns it; it must raise the count at `lock + 10h` by one, do its
+/// work and call `original`, an untouched private copy of the routine. Every other lock takes two
+/// extra jumps and no call.
+///
+/// # Safety
+/// Same contract as `detour`: called before the title starts executing.
+pub unsafe fn unlock_tail(target: usize, lock: usize, hook: usize, original: &AtomicUsize) -> Result<(), String> {
+    if !is_committed_exec(target, UNLOCK_RET + 1) {
+        return Err(format!("release routine {target:#x} is not code"));
+    }
+    let now = unsafe { std::slice::from_raw_parts(target as *const u8, UNLOCK_RET + 1) };
+    if now[..UNLOCK_CODE.len()] != UNLOCK_CODE || now[UNLOCK_RET] != 0xC3 {
+        return Err("the release routine is not the expected code".into());
+    }
+    const STUB: usize = 0x40;
+    let (page, copy) = reserve_near(target, STUB + 48)?;
+    // The copy: everything up to the wake-up test, which runs in the original.
+    let mut code = vec![0xCC; STUB];
+    code[..UNLOCK_WAKE].copy_from_slice(&UNLOCK_CODE[..UNLOCK_WAKE]);
+    code[UNLOCK_WAKE] = 0xE9;
+    code[UNLOCK_WAKE + 1..UNLOCK_WAKE + 5].copy_from_slice(&rel32(copy + UNLOCK_WAKE + 5, target + UNLOCK_WAKE)?);
+    code[UNLOCK_RET] = 0xC3;
+    // The stub. r9 is free here: the routine sets it next.
+    code.extend_from_slice(&[0x49, 0xB9]); // mov r9, lock
+    code.extend_from_slice(&(lock as u64).to_le_bytes());
+    code.extend_from_slice(&[0x4C, 0x39, 0xC9, 0x75, JUMP_LEN as u8]); // cmp rcx, r9; jnz past the jump
+    code.extend_from_slice(&JUMP); // jmp hook
+    code.extend_from_slice(&(hook as u64).to_le_bytes());
+    let end = copy + code.len() + 5;
+    code.push(0xE9); // jmp copy+12h
+    code.extend_from_slice(&rel32(end, copy + UNLOCK_LAST)?);
+    let mut jump = [0xE9, 0, 0, 0, 0];
+    jump[1..].copy_from_slice(&rel32(target + UNLOCK_LAST + 5, copy + STUB)?);
+    unsafe {
+        write_stub(page, copy, &code)?;
+        original.store(copy, Ordering::Release);
+        if let Err(e) = write_code(target + UNLOCK_LAST, &jump) {
+            original.store(0, Ordering::Release);
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -876,5 +1044,172 @@ mod tests {
             // 1 + 4 + 9 + 16 + 25 + 36 = 91
             assert_eq!(f(), 91);
         }
+    }
+
+    static SITE_DIRECT: AtomicUsize = AtomicUsize::new(0);
+    static SITE_TARGET: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "win64" fn site_hook(x: i32) -> i32 {
+        let orig: unsafe extern "win64" fn(i32) -> i32 =
+            unsafe { std::mem::transmute(SITE_TARGET.load(Ordering::Acquire)) };
+        unsafe { orig(x) + 1000 }
+    }
+
+    unsafe extern "win64" fn entry_hook(x: i32) -> i32 {
+        x + 100_000
+    }
+
+    fn exec_page(code: &[u8]) -> usize {
+        let page = unsafe { VirtualAlloc(std::ptr::null(), PAGE, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) };
+        assert!(!page.is_null());
+        unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), page as *mut u8, code.len()) };
+        page as usize
+    }
+
+    #[test]
+    fn call_sites_leave_the_entry_stock_and_run_a_later_entry_hook() {
+        // 00: sub rsp,28h; call 40h; add rsp,28h; ret     20: jmp 40h     40: lea eax,[rcx+5]; nop*2; ret
+        let mut code = [0xCCu8; 0x50];
+        code[..14].copy_from_slice(&[0x48, 0x83, 0xEC, 0x28, 0xE8, 0x37, 0, 0, 0, 0x48, 0x83, 0xC4, 0x28, 0xC3]);
+        code[0x20..0x25].copy_from_slice(&[0xE9, 0x1B, 0, 0, 0]);
+        let entry = [0x8D, 0x41, 0x05, 0x90, 0x90];
+        code[0x40..0x45].copy_from_slice(&entry);
+        code[0x45] = 0xC3;
+        let page = exec_page(&code);
+        let target = page + 0x40;
+        SITE_TARGET.store(target, Ordering::Release);
+        type F = unsafe extern "win64" fn(i32) -> i32;
+        unsafe {
+            let (called, jumped): (F, F) = (std::mem::transmute(page), std::mem::transmute(page + 0x20));
+            // A wrong site is refused before anything is written.
+            assert!(call_sites(target, &entry, &[page + 4, page + 0x21], site_hook as *const () as usize, None).is_err());
+            assert_eq!((called(1), jumped(1)), (6, 6));
+
+            let hook = site_hook as *const () as usize;
+            call_sites(target, &entry, &[page + 4, page + 0x20], hook, Some(&SITE_DIRECT)).unwrap();
+            assert_eq!(std::slice::from_raw_parts(target as *const u8, 6), &code[0x40..0x46]);
+            assert_eq!((called(1), jumped(1)), (1006, 1006));
+
+            // Another mod now hooks the untouched entry: both run, and `direct` skips it.
+            let mut jump = JUMP.to_vec();
+            jump.extend_from_slice(&(entry_hook as *const () as u64).to_le_bytes());
+            write_code(target, &jump[..]).unwrap();
+            assert_eq!((called(1), jumped(1)), (101_001, 101_001));
+        }
+    }
+
+    #[test]
+    fn call_sites_direct_reaches_the_original_past_an_entry_hook() {
+        let entry = [0x8D, 0x41, 0x05, 0x90, 0x90];
+        let mut code = [0xCCu8; 0x50];
+        code[..5].copy_from_slice(&[0xE9, 0x3B, 0, 0, 0]);
+        code[0x40..0x45].copy_from_slice(&entry);
+        code[0x45] = 0xC3;
+        let page = exec_page(&code);
+        let direct = AtomicUsize::new(0);
+        unsafe {
+            call_sites(page + 0x40, &entry, &[page], site_hook as *const () as usize, Some(&direct)).unwrap();
+            write_code(page + 0x40, &[0x31, 0xC0, 0xC3, 0x90, 0x90]).unwrap(); // entry now returns 0
+            let f: unsafe extern "win64" fn(i32) -> i32 = std::mem::transmute(direct.load(Ordering::Acquire));
+            assert_eq!(f(2), 7);
+        }
+    }
+
+    #[repr(C, align(16))]
+    struct Lock {
+        word: std::sync::atomic::AtomicU64,
+        pad: u64,
+        count: std::sync::atomic::AtomicU32,
+    }
+    static UNLOCK_ORIG: AtomicUsize = AtomicUsize::new(0);
+    static UNLOCK_RUNS: AtomicI32 = AtomicI32::new(0);
+
+    unsafe extern "win64" fn unlock_hook(lock: usize) {
+        let l = unsafe { &*(lock as *const Lock) };
+        assert_eq!(l.count.fetch_add(1, Ordering::Relaxed), 0);
+        assert_eq!(l.word.load(Ordering::Relaxed) >> 32, 7, "still owned while the hook runs");
+        UNLOCK_RUNS.fetch_add(1, Ordering::Relaxed);
+        let orig: unsafe extern "win64" fn(usize) = unsafe { std::mem::transmute(UNLOCK_ORIG.load(Ordering::Acquire)) };
+        unsafe { orig(lock) };
+    }
+
+    #[test]
+    fn unlock_tail_runs_once_on_the_last_release_of_its_lock_only() {
+        // The routine, then a wake-up routine that marks the lock: mov dword [rcx+8],1; ret
+        let mut code = [0xCCu8; 0x60];
+        code[..UNLOCK_CODE.len()].copy_from_slice(&UNLOCK_CODE);
+        code[0x2E..0x32].copy_from_slice(&0x0Ei32.to_le_bytes());
+        code[0x32] = 0xC3;
+        code[0x40..0x48].copy_from_slice(&[0xC7, 0x41, 0x08, 1, 0, 0, 0, 0xC3]);
+        let page = exec_page(&code);
+        let new = |low: u64, count: u32| Lock { word: ((7u64 << 32) | low).into(), pad: 0, count: count.into() };
+        let (ours, other) = (new(1, 2), new(1, 1));
+        let at = |l: &Lock| l as *const Lock as usize;
+        let state = |l: &Lock| (l.word.load(Ordering::Relaxed), l.count.load(Ordering::Relaxed), l.pad);
+        unsafe {
+            unlock_tail(page, at(&ours), unlock_hook as *const () as usize, &UNLOCK_ORIG).unwrap();
+            assert_eq!(std::slice::from_raw_parts(page as *const u8, UNLOCK_LAST), &UNLOCK_CODE[..UNLOCK_LAST]);
+            let unlock: unsafe extern "win64" fn(usize) = std::mem::transmute(page);
+            unlock(at(&other));
+            assert_eq!((state(&other), UNLOCK_RUNS.load(Ordering::Relaxed)), ((0xFFFF_FFFF_0000_0000, 0, 0), 0));
+            unlock(at(&ours)); // 2 -> 1: still held
+            assert_eq!((state(&ours), UNLOCK_RUNS.load(Ordering::Relaxed)), (((7 << 32) | 1, 1, 0), 0));
+            unlock(at(&ours));
+            assert_eq!((state(&ours), UNLOCK_RUNS.load(Ordering::Relaxed)), ((0xFFFF_FFFF_0000_0000, 0, 0), 1));
+            // Somebody waits (low half above 1): the wake-up routine is reached, hooked or not.
+            for l in [&ours, &other] {
+                l.word.store((7 << 32) | 3, Ordering::Relaxed);
+                l.count.store(1, Ordering::Relaxed);
+                unlock(at(l));
+                assert_eq!(state(l), (0xFFFF_FFFF_0000_0002, 0, 1));
+            }
+            assert_eq!(UNLOCK_RUNS.load(Ordering::Relaxed), 2);
+            // Installing twice is refused.
+            assert!(unlock_tail(page, 0, 0, &AtomicUsize::new(0)).is_err());
+        }
+    }
+
+    #[test]
+    fn unlock_tail_holds_up_with_many_threads() {
+        // A plain spin lock with the game's release routine: no increment may be lost.
+        static ORIG: AtomicUsize = AtomicUsize::new(0);
+        static PUMPED: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "win64" fn pump(lock: usize) {
+            let l = unsafe { &*(lock as *const Lock) };
+            l.count.fetch_add(1, Ordering::Relaxed);
+            PUMPED.store(PUMPED.load(Ordering::Relaxed) + 1, Ordering::Relaxed); // guarded by the lock
+            let orig: unsafe extern "win64" fn(usize) = unsafe { std::mem::transmute(ORIG.load(Ordering::Acquire)) };
+            unsafe { orig(lock) };
+        }
+        let mut code = [0xCCu8; 0x60];
+        code[..UNLOCK_CODE.len()].copy_from_slice(&UNLOCK_CODE);
+        code[0x2E..0x32].copy_from_slice(&0x0Ei32.to_le_bytes());
+        code[0x32] = 0xC3;
+        code[0x40] = 0xC3;
+        let page = exec_page(&code);
+        const FREE: u64 = 0xFFFF_FFFF_0000_0000;
+        let lock = Lock { word: FREE.into(), pad: 0, count: 0.into() };
+        unsafe { unlock_tail(page, &lock as *const Lock as usize, pump as *const () as usize, &ORIG).unwrap() };
+        std::thread::scope(|s| {
+            for t in 1..=8u64 {
+                let lock = &lock;
+                s.spawn(move || {
+                    let unlock: unsafe extern "win64" fn(usize) = unsafe { std::mem::transmute(page) };
+                    for _ in 0..20_000 {
+                        while lock
+                            .word
+                            .compare_exchange_weak(FREE, (t << 32) | 1, Ordering::Acquire, Ordering::Relaxed)
+                            .is_err()
+                        {
+                            std::hint::spin_loop();
+                        }
+                        lock.count.store(1, Ordering::Relaxed);
+                        unsafe { unlock(lock as *const Lock as usize) };
+                    }
+                });
+            }
+        });
+        assert_eq!(PUMPED.load(Ordering::Relaxed), 160_000);
+        assert_eq!(lock.word.load(Ordering::Relaxed), FREE);
     }
 }

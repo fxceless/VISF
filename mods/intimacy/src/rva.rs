@@ -560,6 +560,27 @@ pub const ENTRY_LOAD_LOOK: &[u8] = &[0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0
 pub const RVA_ENTITY_TO_REF16: usize = 0x002A_6520;
 pub const ENTRY_ENTITY_TO_REF16: &[u8] = &[0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x38];
 
+/// `DRAW_LIGHT_WITH_RANGE` without its own natives lock: position, colour 0..255, range, intensity.
+pub const RVA_DRAW_LIGHT: usize = 0x03C3_4B80;
+/// Read by `GET_CLOCK_HOURS`.
+pub const RVA_CLOCK_HOUR: usize = 0x0AB5_CDD0;
+pub const ENTRY_DRAW_LIGHT: &[u8] =
+    &[0x48, 0x83, 0xEC, 0x48, 0xC5, 0xF8, 0x28, 0x11, 0xC5, 0xFA, 0x10, 0x44, 0x24, 0x70];
+/// `GET_PLAYER_INTERACTION_TARGET_ENTITY` without its own natives lock: player, out entity, also what a weapon
+/// or the camera is locked on, also people the player can't talk to.
+pub const RVA_INTERACTION_TARGET: usize = 0x020F_4C30;
+pub const ENTRY_INTERACTION_TARGET: &[u8] =
+    &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x44, 0x89, 0xCB, 0x44, 0x89, 0xC5];
+/// The entity behind an `EntityRef16`, or null.
+pub const RVA_REF16_TO_ENTITY: usize = 0x007B_A630;
+pub const ENTRY_REF16_TO_ENTITY: &[u8] = &[0x56, 0x48, 0x83, 0xEC, 0x20, 0xE8];
+/// Reads the id of the script this thread is running, from its thread-local storage.
+pub const RVA_RUNNING_SCRIPT_ID: usize = 0x04F6_1F00;
+pub const ENTRY_RUNNING_SCRIPT_ID: &[u8] = &[
+    0x65, 0x48, 0x8B, 0x04, 0x25, 0x58, 0, 0, 0, 0x48, 0x8B, 0x00, 0x48, 0x8B, 0x90, 0x78, 0x14, 0, 0,
+];
+/// Where that is in the thread-local storage: a `scrThread*`, null between scripts.
+const TLS_RUNNING_SCRIPT_OFF: usize = 0x1478;
 /// `FREEZE_ENTITY_POSITION` inner (`0x143C32630`, called under `RVA_NATIVES_LOCK`).
 pub const RVA_FREEZE_ENTITY: usize = 0x03C3_2630;
 pub const ENTRY_FREEZE_ENTITY: &[u8] = &[0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x30];
@@ -1860,6 +1881,11 @@ pub fn is_jason_ped(ped: usize) -> bool {
     unsafe { rd::<usize>(ped + ENT_MODEL_INFO_OFF) == Some(jason_rec) }
 }
 
+/// Jason or Lucia.
+pub fn is_protagonist_ped(ped: usize) -> bool {
+    is_jason_ped(ped) || is_lucia_ped(ped)
+}
+
 /// Returns true if `ped` is `player_zero` (Lucia).
 pub fn is_lucia_ped(ped: usize) -> bool {
     let Some(lucia_rec) = lookup_model_record(LUCIA_MODEL_KEY) else { return false };
@@ -1934,6 +1960,24 @@ pub fn item_def_exists(item: u32) -> bool {
         let f: extern "win64" fn(u8, u32) -> usize = std::mem::transmute(b + RVA_ITEM_DEF);
         f(0, item) != 0
     }
+}
+
+/// The game's record of `item`.
+pub fn item_def(item: u32) -> Option<usize> {
+    let b = base();
+    if b == 0 {
+        return None;
+    }
+    unsafe {
+        let f: extern "win64" fn(u8, u32) -> usize = std::mem::transmute(b + RVA_ITEM_DEF);
+        let def = f(0, item);
+        (is_valid_ptr(def) && rd::<u32>(def)? == item).then_some(def)
+    }
+}
+
+/// The place on the body `item` takes, if the game has it.
+pub fn item_slot(item: u32) -> Option<u32> {
+    unsafe { rd::<u32>(item_def(item)? + 0x18) }.filter(|&s| s != 0)
 }
 
 /// Requests streaming of the exact nude body/genital/nipple packs required by `target_ped`'s model
@@ -2688,6 +2732,129 @@ pub unsafe fn stop_anim_task_locked(ped: usize, dict_hash: u32, clip_hash: u32, 
     true
 }
 
+/// Counts the game's frames.
+pub fn game_frame() -> u32 {
+    let b = base();
+    if b == 0 { 0 } else { unsafe { rd::<u32>(b + RVA_GAME_CLOCK_MAIN + 4) }.unwrap_or(0) }
+}
+
+/// A light that burns for this frame only. Script thread, under the natives lock.
+pub unsafe fn draw_light_locked(pos: Vec3, rgb: [i32; 3], range: f32, intensity: f32) {
+    // Only the lamp is off if this isn't the function it should be, not the whole mod.
+    static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let b = base();
+    if b == 0 || ![pos.x, pos.y, pos.z].iter().all(|v| v.is_finite()) {
+        return;
+    }
+    if !*OK.get_or_init(|| starts_with(RVA_DRAW_LIGHT, ENTRY_DRAW_LIGHT, "the lamp")) {
+        return;
+    }
+    #[repr(align(16))]
+    struct At([f32; 4]);
+    let at = At([pos.x, pos.y, pos.z, 0.0]);
+    let f: unsafe extern "win64" fn(*const At, i32, i32, i32, f32, f32) =
+        unsafe { std::mem::transmute(b + RVA_DRAW_LIGHT) };
+    unsafe { f(&at, rgb[0], rgb[1], rgb[2], range, intensity) };
+}
+
+/// The hour of the game's clock (what `GET_CLOCK_HOURS` gives).
+pub fn clock_hour() -> Option<u32> {
+    let b = base();
+    (b != 0).then(|| unsafe { rd::<u32>(b + RVA_CLOCK_HOUR) }).flatten().filter(|h| *h < 24)
+}
+
+/// The code at `rva` starts with `entry`. For functions only one feature needs: that one stays off when the
+/// game is another version, not the whole mod.
+pub fn starts_with(rva: usize, entry: &[u8], what: &str) -> bool {
+    let b = base();
+    let ok = b != 0 && (0..).zip(entry).all(|(i, &x)| unsafe { rd::<u8>(b + rva + i) } == Some(x));
+    if !ok {
+        tracing::warn!("intimacy: {what} looks different in this game version");
+    }
+    ok
+}
+
+/// Where the pointer to the game's thread-local storage is among those of this thread, in bytes. `code` reads
+/// the running script's id: the first one in the original game. A launcher that loads the game into its own
+/// process moves it, and puts a call to a few lines of its own (`stub`) where the game had its own first line.
+fn script_storage_at(code: &[u8], stub: impl Fn(i32) -> Option<[u8; 17]>) -> Option<usize> {
+    const FROM_THREAD: [u8; 9] = [0x65, 0x48, 0x8B, 0x04, 0x25, 0x58, 0, 0, 0]; // mov rax, gs:[58h]
+    if code == ENTRY_RUNNING_SCRIPT_ID {
+        return Some(0);
+    }
+    if code.first() != Some(&0xE8) || code.get(9..) != Some(&ENTRY_RUNNING_SCRIPT_ID[9..]) {
+        return None;
+    }
+    let s = stub(i32::from_le_bytes(code[1..5].try_into().ok()?))?;
+    // lea rax, [rax + n]; ret
+    let rest = s.strip_prefix(&FROM_THREAD)?;
+    let at = match *rest {
+        [0x48, 0x8D, 0x80, a, b, c, d, 0xC3] => i32::from_le_bytes([a, b, c, d]),
+        [0x48, 0x8D, 0x40, n, 0xC3, ..] => (n as i8).into(),
+        _ => return None,
+    };
+    usize::try_from(at).ok().filter(|at| at % 8 == 0)
+}
+
+fn running_script_storage() -> Option<usize> {
+    static AT: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *AT.get_or_init(|| {
+        let code = base() + RVA_RUNNING_SCRIPT_ID;
+        let stub = |to: i32| unsafe { rd::<[u8; 17]>(code.wrapping_add(5).wrapping_add_signed(to as isize)) };
+        let at = unsafe { rd::<[u8; ENTRY_RUNNING_SCRIPT_ID.len()]>(code) }.and_then(|c| script_storage_at(&c, stub));
+        match at {
+            Some(at) => tracing::info!("intimacy: the running script is found through +{at:#x}"),
+            None => tracing::warn!("intimacy: the running script looks different in this game version"),
+        }
+        at
+    })
+}
+
+/// Runs `f` as the game does between scripts, with no script running on this thread.
+///
+/// The game files a hold on a person under the id of the script that asked for it, and only the same script
+/// can take it back. The mod's work runs inside whichever script is up, a different one every time, so a hold
+/// taken in one stayed for good when it was let go in another: the legs walk and the body stays in place.
+fn outside_scripts<R>(f: impl FnOnce() -> R) -> R {
+    let Some(at) = running_script_storage() else { return f() };
+    let slots: usize;
+    unsafe { std::arch::asm!("mov {}, gs:[0x58]", out(reg) slots, options(nostack, readonly, preserves_flags)) };
+    let Some(block) = unsafe { rd::<usize>(slots + at) }.filter(|&p| is_valid_ptr(p)) else { return f() };
+    let slot = (block + TLS_RUNNING_SCRIPT_OFF) as *mut usize;
+    struct Back(*mut usize, usize);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            unsafe { self.0.write_volatile(self.1) };
+        }
+    }
+    let _back = Back(slot, unsafe { slot.read_volatile() });
+    unsafe { slot.write_volatile(0) };
+    f()
+}
+
+/// The person the player focuses on, as the game sees it: who "Greet" and "Antagonize" would go to.
+/// Script thread, under the natives lock.
+pub unsafe fn interaction_target_locked() -> Option<usize> {
+    static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let ok = OK.get_or_init(|| {
+        starts_with(RVA_INTERACTION_TARGET, ENTRY_INTERACTION_TARGET, "the focus")
+            && starts_with(RVA_REF16_TO_ENTITY, ENTRY_REF16_TO_ENTITY, "the entity lookup")
+    });
+    if !ok {
+        return None;
+    }
+    let b = base();
+    let mut r = EntityRef16::default();
+    let target: unsafe extern "win64" fn(u8, *mut EntityRef16, u8, u8) -> u8 =
+        unsafe { std::mem::transmute(b + RVA_INTERACTION_TARGET) };
+    if unsafe { target(0, &mut r, 1, 1) } & 1 == 0 || r.0[0] == 0 {
+        return None;
+    }
+    let entity: unsafe extern "win64" fn(*const EntityRef16) -> usize =
+        unsafe { std::mem::transmute(b + RVA_REF16_TO_ENTITY) };
+    Some(unsafe { entity(&r) }).filter(|&p| is_ped_live(p))
+}
+
 /// Freezes or unfreezes `ped`'s physics collider (`FREEZE_ENTITY_POSITION` `0x143C32630`).
 pub unsafe fn freeze_entity_locked(ped: usize, freeze: bool) {
     let b = base();
@@ -2697,12 +2864,12 @@ pub unsafe fn freeze_entity_locked(ped: usize, freeze: bool) {
     let Some(r) = (unsafe { entity_to_ref16_locked(ped) }) else { return };
     let f: unsafe extern "system" fn(*const EntityRef16, u8) =
         unsafe { std::mem::transmute(b + RVA_FREEZE_ENTITY) };
-    unsafe { f(&r, u8::from(freeze)) };
+    outside_scripts(|| unsafe { f(&r, u8::from(freeze)) });
 }
 
 /// Freezes or unfreezes a live `CVehicle*` (`EntityPtrToRef16` `0x1402A6520` + `FREEZE_ENTITY_POSITION` `0x143C32630`,
 /// verified to handle `entity_kind == 2` at `0x143C32686`/`0x143C32762`).
-/// Caller must run on the main script thread (`tid == 0`) while holding `RVA_NATIVES_LOCK`.
+/// Script thread, under `RVA_NATIVES_LOCK`.
 pub unsafe fn freeze_vehicle_locked(veh: usize, freeze: bool) {
     let b = base();
     if b == 0 || !is_vehicle_live(veh) {
@@ -2717,7 +2884,7 @@ pub unsafe fn freeze_vehicle_locked(veh: usize, freeze: bool) {
     }
     let f: unsafe extern "system" fn(*const EntityRef16, u8) =
         unsafe { std::mem::transmute(b + RVA_FREEZE_ENTITY) };
-    unsafe { f(&r, u8::from(freeze)) };
+    outside_scripts(|| unsafe { f(&r, u8::from(freeze)) });
 }
 
 /// Synchronous native in-game physics raycast (`0x144B9C030` / `0x14141ABE0` -> `0x140411760`).
@@ -4822,6 +4989,8 @@ pub fn is_game_paused() -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ControlLockMode {
+    /// As `FullScene`, and Start / Esc too: a menu that uses every button, or a name being typed.
+    Everything,
     /// Active VISF scene: lock ALL 600+ inputs in `g_Control` via `CControlInputMap::DisableAll`
     /// (`0x140008E10`), then immediately re-enable ONLY `INPUT_FRONTEND_PAUSE` (+ alternate) so
     /// Start/Esc always opens Pause Menu. Automatically yields when `is_game_paused()`.
@@ -4853,7 +5022,7 @@ pub unsafe fn lock_gameplay_controls_for_frame(mode: ControlLockMode) {
     let hash_to_input: unsafe extern "win64" fn(usize, *mut [u8; 4], u32) =
         unsafe { std::mem::transmute(b + RVA_CTRL_HASH_TO_INPUT) };
 
-    if mode == ControlLockMode::FullScene {
+    if matches!(mode, ControlLockMode::FullScene | ControlLockMode::Everything) {
         let num_inputs = unsafe { rd::<u32>(map + 0x44) }.unwrap_or(0);
         let disable_all: unsafe extern "win64" fn(usize, *const u32) =
             unsafe { std::mem::transmute(b + RVA_CTRL_DISABLE_ALL) };
@@ -4862,6 +5031,9 @@ pub unsafe fn lock_gameplay_controls_for_frame(mode: ControlLockMode) {
 
         let reason: u32 = CTRL_DISABLE_ALL_REASON;
         unsafe { disable_all(map, &reason) };
+        if mode == ControlLockMode::Everything {
+            return;
+        }
 
         // Keep Pause Menu (Start / Esc) unlocked even while all gameplay/HUD/phone/wheel inputs are locked.
         let mut pause_enabled = 0usize;
@@ -5173,6 +5345,34 @@ pub unsafe fn task_scripted_anim_locked(
     blend_in_sec: f32,
     blend_out_sec: f32,
 ) -> Option<usize> {
+    unsafe { scripted_anim_locked(ped, dict_hash, clip_hash, 1.0, duration_ms, flags1, flags2, blend_in_sec, blend_out_sec) }
+}
+
+/// As `task_scripted_anim_locked`, whole clip as a primary task, at `rate` times its speed: 0 stands
+/// still on its first frame.
+pub unsafe fn task_scripted_anim_rate_locked(
+    ped: usize,
+    dict_hash: u32,
+    clip_hash: u32,
+    rate: f32,
+    flags1: u64,
+    blend_sec: f32,
+) -> Option<usize> {
+    unsafe { scripted_anim_locked(ped, dict_hash, clip_hash, rate, -1, flags1, 0, blend_sec, blend_sec) }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn scripted_anim_locked(
+    ped: usize,
+    dict_hash: u32,
+    clip_hash: u32,
+    rate: f32,
+    duration_ms: i32,
+    flags1: u64,
+    flags2: u64,
+    blend_in_sec: f32,
+    blend_out_sec: f32,
+) -> Option<usize> {
     let b = base();
     if b == 0 || !is_valid_ptr(ped) || dict_hash == 0 || clip_hash == 0 {
         return None;
@@ -5188,7 +5388,7 @@ pub unsafe fn task_scripted_anim_locked(
         std::ptr::write_unaligned(p.add(0x08) as *mut u32, dict_hash);
         std::ptr::write_unaligned(p.add(0x0C) as *mut u32, clip_hash);
         std::ptr::write_unaligned(p.add(0x10) as *mut f32, 0.0f32);
-        std::ptr::write_unaligned(p.add(0x14) as *mut f32, 1.0f32);
+        std::ptr::write_unaligned(p.add(0x14) as *mut f32, rate);
         std::ptr::write_unaligned(p.add(0x18) as *mut f32, 1.0f32);
         std::ptr::write_unaligned(p.add(0x1C) as *mut u32, 0u32);
         std::ptr::write_unaligned(p.add(0x20) as *mut f32, blend_in_sec);
@@ -5548,6 +5748,18 @@ pub fn ped_model_key64(ped: usize) -> Option<u64> {
     }
     let k = unsafe { rd::<u64>(mi + MI_KEY64_OFF)? };
     (k != 0).then_some(k)
+}
+
+/// A finite float from the model info of `ped`.
+pub fn ped_model_float(ped: usize, off: usize) -> Option<f32> {
+    if !is_ped_live(ped) {
+        return None;
+    }
+    let mi = unsafe { rd::<usize>(ped + ENT_MODEL_INFO_OFF)? };
+    if !is_valid_ptr(mi) {
+        return None;
+    }
+    unsafe { rd::<f32>(mi + off) }.filter(|v| v.is_finite())
 }
 
 /// 100% native, TLS-free lookup of the live `CPed*` seated in `veh`'s `seat` (`-1` = driver,
@@ -6094,11 +6306,63 @@ pub fn set_pad_shake(pad_idx: i32, duration_ms: i32, intensity: i32) {
 }
 
 #[cfg(test)]
+mod game_file_tests {
+    use super::*;
+
+    /// The functions only one feature needs start with the expected bytes. `GAME_EXE=...\\game_scarlett_master.exe`.
+    #[test]
+    #[ignore = "needs the game's executable (GAME_EXE)"]
+    fn own_entries_match_the_game() {
+        let file = std::fs::read(std::env::var("GAME_EXE").expect("GAME_EXE")).unwrap();
+        let u16_at = |o: usize| u16::from_le_bytes(file[o..o + 2].try_into().unwrap()) as usize;
+        let u32_at = |o: usize| u32::from_le_bytes(file[o..o + 4].try_into().unwrap()) as usize;
+        let pe = u32_at(0x3C);
+        let table = pe + 24 + u16_at(pe + 20);
+        let at = |rva: usize| {
+            let h = (0..u16_at(pe + 6))
+                .map(|i| table + i * 40)
+                .find(|&h| (u32_at(h + 12)..u32_at(h + 12) + u32_at(h + 16)).contains(&rva))
+                .unwrap();
+            u32_at(h + 20) + rva - u32_at(h + 12)
+        };
+        for (rva, entry) in [
+            (RVA_DRAW_LIGHT, ENTRY_DRAW_LIGHT),
+            (RVA_INTERACTION_TARGET, ENTRY_INTERACTION_TARGET),
+            (RVA_REF16_TO_ENTITY, ENTRY_REF16_TO_ENTITY),
+            (RVA_RUNNING_SCRIPT_ID, ENTRY_RUNNING_SCRIPT_ID),
+            crate::quiet::ENTRIES[0],
+            crate::quiet::ENTRIES[1],
+            crate::quiet::ENTRIES[2],
+            crate::strangers_light::IS_HDR,
+        ] {
+            assert_eq!(&file[at(rva)..at(rva) + entry.len()], entry, "+{rva:#x}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, PAGE_NOACCESS, VirtualAlloc, VirtualProtect,
     };
+
+    #[test]
+    fn the_running_script_is_found_in_the_game_and_under_a_launcher() {
+        let own = ENTRY_RUNNING_SCRIPT_ID;
+        assert_eq!(script_storage_at(own, |_| None), Some(0));
+        // As VODKA-RDNA leaves it.
+        let mut moved = own.to_vec();
+        moved[..9].copy_from_slice(&[0xE8, 0xFB, 0xE0, 0x08, 0xFB, 0x0F, 0x1F, 0x40, 0x00]);
+        let stub = [0x65, 0x48, 0x8B, 0x04, 0x25, 0x58, 0, 0, 0, 0x48, 0x8D, 0x80, 0x80, 0, 0, 0, 0xC3];
+        assert_eq!(script_storage_at(&moved, |to| (to == -0x4F7_1F05).then_some(stub)), Some(0x80));
+        assert_eq!(script_storage_at(&moved, |_| None), None);
+        let mut other = stub;
+        other[0] = 0x64;
+        assert_eq!(script_storage_at(&moved, |_| Some(other)), None);
+        moved[12] ^= 1;
+        assert_eq!(script_storage_at(&moved, |_| Some(stub)), None);
+    }
 
     #[test]
     fn detects_all_supported_external_detour_shapes_and_rejects_garbage() {

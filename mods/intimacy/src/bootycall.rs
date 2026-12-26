@@ -240,12 +240,20 @@ pub fn is_in_any_safehouse_live(pos: Vec3) -> bool {
     let h = get_interior_at_coords(pos);
     if h > 0 {
         if let Some((arch_key, _, _)) = interior_proxy_info(h) {
-            if is_known_safehouse_arch_key(arch_key) {
-                return true;
-            }
+            // Indoors on any floor of a home's building. The zone heights cover one floor each, and
+            // the street under a penthouse never gets here.
+            return is_known_safehouse_arch_key(arch_key) || inside_home_building_area(pos);
         }
     }
     false
+}
+
+/// `pos` is within a safehouse zone's radius, at any height.
+fn inside_home_building_area(pos: Vec3) -> bool {
+    PLAYER_SAFEHOUSE_ZONES.iter().any(|&(_, c, rad)| {
+        let (dx, dy) = (pos.x - c[0], pos.y - c[1]);
+        dx * dx + dy * dy <= rad * rad
+    })
 }
 
 #[inline]
@@ -637,8 +645,7 @@ pub fn should_defer_pickup_spawn(mode: SpawnMode, player_pos: Vec3) -> bool {
 /// when `at_safehouse` has already been evaluated (e.g. via `is_in_any_safehouse_live`).
 pub fn should_show_crib_prompts_at(
     at_safehouse: bool,
-    player_pos: Vec3,
-    mandy_pos: Vec3,
+    near: bool,
     player_in_veh: bool,
     mandy_in_veh: bool,
     phone_open: bool,
@@ -651,7 +658,7 @@ pub fn should_show_crib_prompts_at(
         && !modal_open
         && !scene_active
         && at_safehouse
-        && player_pos.dist(mandy_pos) <= CRIB_PROMPT_DIST_M
+        && near
 }
 
 /// Pure helper deciding whether native bottom-right crib interaction prompts should be visible.
@@ -667,8 +674,7 @@ pub fn should_show_crib_prompts(
 ) -> bool {
     should_show_crib_prompts_at(
         is_in_any_safehouse(player_pos),
-        player_pos,
-        mandy_pos,
+        player_pos.dist(mandy_pos) <= CRIB_PROMPT_DIST_M,
         player_in_veh,
         mandy_in_veh,
         phone_open,
@@ -945,6 +951,26 @@ impl Guests {
         self.current.pending_spec = Some(spec);
         self.current.pending_start = true;
         true
+    }
+
+    /// The player focuses on another of the guests: the prompts and her menu are about that one now.
+    fn turn_to(&mut self, ped: usize) {
+        let ready = |g: &BootycallState| {
+            matches!(g.phase, Phase::Following { .. })
+                && !(g.pending_start || g.pending_adopt.is_some() || g.pending_dismiss || g.pending_abort)
+                && !(g.pending_enter_scene || g.pending_exit_scene || g.pending_rejoin_after_apt_activity)
+        };
+        if !ready(&self.current) {
+            return;
+        }
+        if let Some(other) = self
+            .others
+            .iter_mut()
+            .find(|g| ready(g) && g.phase.tracked_mandy().is_some_and(|(p, _)| p == ped))
+        {
+            std::mem::swap(&mut self.current, other);
+            (self.current.focused, other.focused) = (true, false);
+        }
     }
 
     fn promote(&mut self) {
@@ -1262,6 +1288,19 @@ pub fn active_companion_name() -> &'static str {
         return if LIVE_PARTNER_IS_MALE.load(Ordering::Acquire) { "Jason" } else { "Lucia" };
     }
     "Partner"
+}
+
+/// A saved stranger got another name: whoever is on the way or here goes by it too.
+pub fn renamed(old: &str, new: &'static str, model_key: u64) {
+    let Ok(mut st) = STATE.lock() else { return };
+    let st = &mut *st;
+    for g in std::iter::once(&mut st.current).chain(&mut st.others) {
+        for spec in std::iter::once(&mut g.active_spec).chain(&mut g.pending_spec) {
+            if spec.model_key == model_key && spec.display_name == old {
+                spec.display_name = new;
+            }
+        }
+    }
 }
 
 /// Queues summoning any companion (`CompanionSpec::mandy()` or a Fappages stripper).
@@ -1696,11 +1735,12 @@ pub fn tick_frame(
                                 let same_car = pveh.is_some() && pveh == tveh;
                                 let d = ppos.dist(tpos);
                                 let dz = (ppos.z - tpos.z).abs();
-                                if (same_car
-                                    || (pveh.is_none()
-                                        && tveh.is_none()
-                                        && d <= LIVE_PARTNER_PROMPT_DIST_M
-                                        && dz <= 2.2))
+                                // Chosen from far away: stays the one until the choice is made.
+                                let chosen = LIVE_PARTNER_PED.load(Ordering::Acquire) == ped
+                                    && (crate::native_ui::is_modal_open() || crate::native_ui::has_unconsumed_choice());
+                                let near = chosen
+                                    || crate::focus::picks(ped, d <= LIVE_PARTNER_PROMPT_DIST_M && dz <= 2.2);
+                                if (same_car || (pveh.is_none() && tveh.is_none() && near))
                                     && d < best_d
                                 {
                                     best_d = d;
@@ -2248,6 +2288,18 @@ pub unsafe fn pump_script_thread_locked(now_ms: u64) {
         return;
     }
     let dismiss = DISMISS_ALL_PENDING.swap(false, Ordering::AcqRel);
+    if let Some(ped) = crate::focus::ped()
+        && !crate::is_scene_active()
+        && !crate::native_ui::is_modal_open()
+        && !crate::native_ui::has_unconsumed_choice()
+        && !crate::strip_club::is_lap_dancing_fast()
+        && !crate::escort::is_active_dance_or_solicit_fast()
+        && !crate::person_menu::owns_input()
+        && !crate::strangers_studio::owns_input()
+        && !crate::fitting::owns_input()
+    {
+        st.turn_to(ped);
+    }
     let Guests { current, others } = &mut *st;
     for guest in others.iter_mut() {
         if dismiss && !abort {
@@ -2476,7 +2528,9 @@ unsafe fn pump_guest_locked(
             unsafe { reset_state_for_world_teardown_locked(&mut st, "unknown protagonist on adopt") };
             return;
         };
-        if is_on_mission() || is_ped_dead_or_dying(player) || !is_ped_live(ped) || is_ped_dead_or_dying(ped) {
+        if is_on_mission() || is_ped_dead_or_dying(player) || !is_ped_live(ped) || is_ped_dead_or_dying(ped)
+            || !crate::adults::is_confirmed(ped)
+        {
             unsafe { cleanup_all_locked(&mut st, false, "ineligible state on adopt") };
             return;
         }
@@ -2492,7 +2546,7 @@ unsafe fn pump_guest_locked(
 
         let profile = crate::undress::detect_female_profile_for_ped(ped);
         crate::undress::register_ped_nude_profile(ped, profile);
-        let display_name = crate::strangers::remember(ped, model_key, mpos, is_club).unwrap_or(display_name);
+        let display_name = crate::strangers::remember(ped, model_key, mpos, is_club, protag).unwrap_or(display_name);
 
         let spec = CompanionSpec {
             display_name,
@@ -2764,21 +2818,31 @@ unsafe fn pump_guest_locked(
                         && !escort_busy
                         && !is_on_mission()
                         && ((pveh.is_some() && pveh == mveh)
-                            || (pveh.is_none() && mveh.is_none() && dist <= LIVE_PARTNER_PROMPT_DIST_M));
+                            || (pveh.is_none()
+                                && mveh.is_none()
+                                && crate::focus::picks(live_partner, dist <= LIVE_PARTNER_PROMPT_DIST_M)));
                     if can_interact {
                         keep_work = true;
                         let player_yaw = crate::rva::entity_yaw(player);
-                        if let Some((prim, sec)) = crate::furniture::scan_context_targets(
-                            player,
-                            live_partner,
-                            ppos,
-                            player_yaw,
-                            mpos,
-                            at_safehouse,
-                            pveh,
-                            mveh,
-                            now_ms,
-                        ) {
+                        let context = if pveh.is_some() || dist <= LIVE_PARTNER_PROMPT_DIST_M {
+                            crate::furniture::scan_context_targets(
+                                player,
+                                live_partner,
+                                ppos,
+                                player_yaw,
+                                mpos,
+                                at_safehouse,
+                                pveh,
+                                mveh,
+                                now_ms,
+                            )
+                        } else {
+                            if FURNITURE_PROMPT_VISIBLE.load(Ordering::Acquire) {
+                                crate::furniture::clear_active_target();
+                            }
+                            None
+                        };
+                        if let Some((prim, sec)) = context {
                             CRIB_PROMPTS_VISIBLE.store(false, Ordering::Release);
                             DISMISS_PROMPT_VISIBLE.store(false, Ordering::Release);
                             FURNITURE_PROMPT_VISIBLE.store(true, Ordering::Release);
@@ -3389,12 +3453,17 @@ unsafe fn pump_guest_locked(
             let jason_veh = ped_current_vehicle(player);
             let mandy_veh = ped_current_vehicle(mandy);
             let phone_open = crate::rva::is_cellphone_active();
-            let modal_open = crate::native_ui::is_modal_open();
+            // Her menu, a photo or the changing room: no prompts over it, and nothing moves her meanwhile.
+            let own_screen = crate::person_menu::owns_input()
+                || crate::strangers_studio::owns_input()
+                || crate::fitting::owns_input();
+            let modal_open = crate::native_ui::is_modal_open() || own_screen;
             let scene_active = crate::is_scene_active();
             let at_safehouse = is_in_any_safehouse_live(ppos);
-            let apt_activity_busy = spec.is_paying_client
-                && (crate::escort::is_active_dance_or_solicit_fast()
-                    || crate::strip_club::is_lap_dancing_fast());
+            let apt_activity_busy = own_screen
+                || (spec.is_paying_client
+                    && (crate::escort::is_active_dance_or_solicit_fast()
+                        || crate::strip_club::is_lap_dancing_fast()));
             let apt_pole_or_lap_prompts = spec.is_paying_client
                 && (crate::escort::is_near_pole_fast() || apt_activity_busy);
 
@@ -3611,10 +3680,11 @@ unsafe fn pump_guest_locked(
                 && SceneGuests::from_followers(
                     player, ppos, st.owner_protagonist == ActiveProtagonist::Lucia, st, other_guests,
                 ).is_some();
+            // Close by, or the one the player focuses on, however far away.
+            let near = crate::focus::picks(mandy, dist <= CRIB_PROMPT_DIST_M);
             let show_base_crib_prompts = actions_allowed && should_show_crib_prompts_at(
                 at_safehouse || group_nearby,
-                ppos,
-                mpos,
+                near,
                 jason_veh.is_some(),
                 mandy_veh.is_some(),
                 phone_open,
@@ -3626,7 +3696,7 @@ unsafe fn pump_guest_locked(
                 && !scene_active
                 && !apt_pole_or_lap_prompts
                 && ((jason_veh.is_some() && jason_veh == mandy_veh)
-                    || (jason_veh.is_none() && mandy_veh.is_none() && dist <= CRIB_PROMPT_DIST_M));
+                    || (jason_veh.is_none() && mandy_veh.is_none() && near));
 
             if can_scan_context {
                 let kb = crate::keybinds::current();
@@ -3644,9 +3714,10 @@ unsafe fn pump_guest_locked(
                     )
                 };
                 let s_dismiss_lbl = format!("Send {} Home", spec.display_name);
-                let on_foot_near = jason_veh.is_none() && mandy_veh.is_none() && dist <= CRIB_PROMPT_DIST_M;
+                let on_foot_near = jason_veh.is_none() && mandy_veh.is_none() && near;
                 let player_yaw = crate::rva::entity_yaw(player);
-                let target = if actions_allowed {
+                // The bed next to the player is for somebody next to the player.
+                let target = if actions_allowed && (jason_veh.is_some() || dist <= CRIB_PROMPT_DIST_M) {
                     crate::furniture::scan_context_targets(
                         player,
                         mandy,
@@ -4017,6 +4088,30 @@ mod tests {
     }
 
     #[test]
+    fn focusing_on_another_guest_makes_the_prompts_about_them() {
+        let mut g = Guests::new();
+        for (i, ped) in [10usize, 20].into_iter().enumerate() {
+            assert!(g.accept(crate::pester::PESTER_PROFILES[i].to_companion_spec(i)));
+            g.current.active_spec = g.current.pending_spec.take().unwrap();
+            g.current.pending_start = false;
+            g.current.phase = Phase::Following {
+                mandy: ped, mandy_handle: ped as u32, blip_id: 1, crib_blip_id: 0,
+                group: None, last_blip_ms: 1, last_log_ms: 1,
+            };
+        }
+        let current = |g: &Guests| (g.current.phase.tracked_mandy().unwrap().0, g.current.focused, g.others[0].focused);
+        assert_eq!(current(&g), (20, true, false));
+        g.turn_to(99);
+        assert_eq!(current(&g), (20, true, false));
+        g.turn_to(10);
+        assert_eq!(current(&g), (10, true, false));
+        assert_eq!(g.current.active_spec.display_name, crate::pester::PESTER_PROFILES[0].display_name);
+        g.others[0].pending_dismiss = true;
+        g.turn_to(20);
+        assert_eq!(current(&g), (10, true, false));
+    }
+
+    #[test]
     fn three_rapid_invites_remain_distinct_before_streaming() {
         let mut g = Guests::new();
         for i in 0..3 {
@@ -4260,6 +4355,14 @@ mod tests {
             assert!(allow_partner_actions(false, Some(key)));
             assert!(allow_partner_actions(true, Some(key)));
         }
+    }
+
+    #[test]
+    fn any_floor_of_a_home_building_counts_indoors() {
+        assert!(inside_home_building_area(Vec3::new(0.47, -943.63, 120.0)));
+        assert!(!inside_home_building_area(Vec3::new(300.0, -943.63, 120.0)));
+        // The height-limited check outdoors is unchanged.
+        assert!(!is_in_any_safehouse(Vec3::new(0.47, -943.63, 120.0)));
     }
 
     #[test]
