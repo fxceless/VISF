@@ -10,6 +10,7 @@
 //! `lucia@moods@layering`), where 74/76 `FacialTranslation` DOF IDs are shared identically across male and female rigs.
 
 use std::f32::consts::TAU;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::audio::{CTX_KISS, CTX_LAUGH_INTIMATE, VocalMood};
@@ -581,8 +582,14 @@ pub unsafe fn inject_actor_facial_dofs(frame_proxy: usize, actor_idx: usize, now
     if actor_idx > 1 {
         return 0;
     }
-    let pose = evaluate_actor_pose(actor_idx, now_ms);
-    let hits = unsafe { write_face(frame_proxy, &pose, |_| None) };
+    let (pose, lid, lip) = scene_face(actor_idx, now_ms);
+    let hits = unsafe {
+        write_face(frame_proxy, &pose, |id| match id {
+            LEFT_LID => Some(lid),
+            LEFT_SMILE => Some(lip),
+            _ => None,
+        })
+    };
     let Some((ctrl_hits, scalar_hits, num_entries)) = hits else { return 0 };
     let hit_n = EXPR_ACTOR_HITS[actor_idx].fetch_add(1, Ordering::Relaxed) + 1;
     let should_log = EXPR_ACTOR_LOG_BUDGET[actor_idx]
@@ -675,6 +682,102 @@ unsafe fn write_face(
         }
     }
     Some((ctrl_hits, scalar_hits, num_entries))
+}
+
+/// The faces to choose from in a scene. The first one is a smile with a laugh now and then, the next six are
+/// the ones for photos, the last one is what the mod made up before.
+const SCENE_FACES: [&str; 8] = ["Smile & Laugh", "Smile", "Big Smile", "Laugh", "Smirk", "Wink", "Kiss", "Old Faces"];
+const OLD_FACES: usize = SCENE_FACES.len() - 1;
+static SCENE_FACE: AtomicUsize = AtomicUsize::new(0);
+/// A face gets to a new one over about three times this, whatever happens: no snapping.
+const EASE_MS: f32 = 110.0;
+/// What each of the two looked like last, without blinking: the face, left eyelid and left corner of the mouth
+/// compared to the right ones, and when that was.
+type Shown = (FacePose, f32, f32, u64);
+static SHOWN: [Mutex<Option<Shown>>; 2] = [Mutex::new(None), Mutex::new(None)];
+
+pub fn scene_faces() -> Vec<String> {
+    SCENE_FACES.iter().map(|&s| s.to_owned()).collect()
+}
+
+pub fn scene_face_choice() -> usize {
+    SCENE_FACE.load(Ordering::Relaxed)
+}
+
+pub fn set_scene_face(i: usize) {
+    SCENE_FACE.store(i.min(OLD_FACES), Ordering::Relaxed);
+}
+
+/// The next one, and its name.
+pub fn next_scene_face() -> &'static str {
+    set_scene_face((scene_face_choice() + 1) % SCENE_FACES.len());
+    SCENE_FACES[scene_face_choice()]
+}
+
+/// 0 to 1: a laugh of about three seconds, every thirteen. The second one joins in a little later.
+fn laughing(actor_idx: usize, now: u64) -> f32 {
+    let t = (now % 13_000) as f32 / 1000.0 - 5.0 - actor_idx as f32 * 0.6;
+    smoothstep01(t / 0.6) * smoothstep01((3.4 - t) / 0.7)
+}
+
+/// The chosen face for one of the two, before it is eased and without blinking.
+fn happy_face(choice: usize, actor_idx: usize, now: u64, kissing: bool, vocal: f32, laughs: bool) -> (FacePose, f32, f32) {
+    let (mut p, lid, lip) = if choice == 0 {
+        let laugh = laughing(actor_idx, now).max(if laughs { vocal } else { 0.0 });
+        (FacePose::lerp(photo_pose(0, now, false).0, photo_pose(2, now, false).0, laugh), 0.0, 0.0)
+    } else {
+        photo_pose(choice - 1, now, false)
+    };
+    if kissing {
+        (p.jaw_y, p.upper_lip_part, p.lower_lip_part) = (0.0, 0.0, 0.0);
+    } else {
+        // The mouth opens a little for what is heard.
+        p.jaw_y = p.jaw_y.min(-0.16 * vocal);
+        p.upper_lip_part = p.upper_lip_part.max(0.2 * vocal);
+        p.lower_lip_part = p.lower_lip_part.max(0.16 * vocal);
+    }
+    (p, lid, lip)
+}
+
+fn eased(last: Option<Shown>, to: (FacePose, f32, f32), now: u64) -> Shown {
+    // The first time it comes up from a normal face.
+    let (p, lid, lip, at) = last.filter(|l| now.saturating_sub(l.3) < 500).unwrap_or((FacePose::default(), 0.0, 0.0, now));
+    let t = 1.0 - (-(now.saturating_sub(at) as f32) / EASE_MS).exp();
+    (FacePose::lerp(p, to.0, t), lid + (to.1 - lid) * t, lip + (to.2 - lip) * t, now.max(at))
+}
+
+/// One person's face in a scene, with the values of the left eyelid and the left corner of the mouth.
+fn scene_face(actor_idx: usize, now: u64) -> (FacePose, f32, f32) {
+    let choice = scene_face_choice();
+    let old = evaluate_actor_pose(actor_idx, now);
+    let mood = CUR_MOOD.load(Ordering::Relaxed);
+    let role = OralRole::from_u8(CUR_ORAL_ROLE.load(Ordering::Relaxed));
+    let busy = mood == MOOD_ORAL
+        && f32::from_bits(CUR_ORAL_BITS.load(Ordering::Relaxed)) > 0.005
+        && if actor_idx == 1 { role.female_gives_oral() } else { role.male_gives_oral() };
+    let to = if choice == OLD_FACES {
+        (old, 0.0, 0.0)
+    } else if busy {
+        // The mouth has to stay as it is, the eyes and cheeks are happy all the same.
+        let p = photo_pose(0, now, false).0;
+        let eyes = FacePose { eye_lid: 0.0, eye_squint: p.eye_squint, brow_inner: p.brow_inner, brow_furrow: 0.0, ..old };
+        (FacePose { cheek_lift: p.cheek_lift, nose_tension: 0.0, ..eyes }, 0.0, 0.0)
+    } else {
+        let (vocal, ctx) = crate::audio::vocal_pulse(actor_idx, now);
+        happy_face(choice, actor_idx, now, mood == MOOD_KISS, if ctx == CTX_KISS { 0.0 } else { vocal }, ctx == CTX_LAUGH_INTIMATE)
+    };
+    let (mut pose, lid, lip) = {
+        let mut last = SHOWN[actor_idx].lock().unwrap_or_else(|e| e.into_inner());
+        let shown = eased(*last, to, now);
+        *last = Some(shown);
+        (shown.0, shown.1, shown.2)
+    };
+    if choice != OLD_FACES {
+        // By the clock, not by the animation: that one starts over with every position.
+        let blink = natural_blink(now as f32 / 1000.0 % 3600.0, if actor_idx == 1 { 3.7 } else { 4.3 }, actor_idx as f32);
+        pose.eye_lid = pose.eye_lid.min(-blink);
+    }
+    (pose, (pose.eye_lid + lid).max(-1.0), pose.lip_smile + lip)
 }
 
 /// The faces to choose from for a new photo. The last one is whatever the game has her do.
@@ -916,5 +1019,35 @@ mod tests {
         assert_eq!(photo_face(), "SMILE");
         // Mostly the eyes are open.
         assert!((0..60_000).step_by(10).filter(|&t| photo_blink(t) > 0.0).count() < 6000 / 20);
+    }
+
+    #[test]
+    fn scene_faces_smile_and_never_snap() {
+        for choice in 0..OLD_FACES {
+            let mut last: Option<Shown> = None;
+            for now in (100_000u64..130_000).step_by(16) {
+                // Positions and sounds change all the time, from one frame to the next.
+                let (kissing, vocal) = (now / 700 % 2 == 0, (now / 300 % 2) as f32);
+                let to = happy_face(choice, (now / 5000 % 2) as usize, now, kissing, vocal, now / 900 % 3 == 0);
+                let is = eased(last, to, now);
+                let all = |s: &Shown| -> Vec<f32> {
+                    let (a, b) = (s.0.to_scalars(), s.0.to_extra_scalars());
+                    a.iter().chain(&b).map(|v| v.1).chain([s.0.jaw_y, s.1, s.2, s.0.lip_smile + s.2]).collect()
+                };
+                assert!(all(&is).iter().all(|v| (-1.0..=1.0).contains(v)), "{}", SCENE_FACES[choice]);
+                if let Some(l) = &last {
+                    let jump = all(l).iter().zip(all(&is)).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+                    assert!(jump < 0.16, "{}: {jump}", SCENE_FACES[choice]);
+                }
+                if now > 101_000 && !matches!(SCENE_FACES[choice], "Kiss") {
+                    assert!(is.0.lip_smile + is.2.max(0.0) > 0.4, "{}: no smile", SCENE_FACES[choice]);
+                }
+                last = Some(is);
+            }
+        }
+        // Now and then a laugh, and most of the time not.
+        let share = (0..13_000).filter(|&t| laughing(0, t) > 0.5).count() as f32 / 13_000.0;
+        assert!((0.15..0.35).contains(&share), "{share}");
+        assert_eq!(scene_faces().len(), PHOTO_FACES.len() + 1);
     }
 }

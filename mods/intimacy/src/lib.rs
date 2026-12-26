@@ -2238,6 +2238,11 @@ fn tick_frame() {
         scene_toast("LIGHTS", name, 2.0);
         tracing::info!("intimacy: scene lights -> {name}");
     }
+    if (pad.held(gamepad::BTN_LB) && pad.bind_pressed_ex(0, gamepad::BTN_LT, gamepad::BTN_RB)) || keys.pressed(b'H' as i32) {
+        let name = face::next_scene_face();
+        scene_toast("FACES", name, 2.0);
+        tracing::info!("intimacy: scene faces -> {name}");
+    }
     if check_kb_scene(keybinds::Action::CycleOutfit, &mut wheel_consumed)
         || pad_act_ex(keybinds::PadAction::CycleOutfit, scene_mods)
     {
@@ -2757,6 +2762,15 @@ fn register_switches() {
         values: scene_light::labels,
         get: scene_light::level,
         set: scene_light::set_level,
+    });
+    register_choice(Choice {
+        group: "Intimacy",
+        key: "intimacy.scene_faces",
+        label: "Scene Faces",
+        help: "The faces both people make during a scene. They smile and laugh at first; LB+LT or H changes them while a scene runs.",
+        values: face::scene_faces,
+        get: face::scene_face_choice,
+        set: face::set_scene_face,
     });
     register_choice(Choice {
         group: "Intimacy",

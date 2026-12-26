@@ -61,6 +61,8 @@ Thanks to [mxft](https://github.com/mxft) for [#124](https://github.com/fxceless
 
 **Scene Lights** — 13 lights around you, low and high on every side, move with the scene, so you can see in the dark. They are off at first: **LB + RT** or **G** goes through low, medium, high, very high and off.
 
+**Scene Faces** — both people smile, and laugh now and then. **LB + LT** or **H** goes through the faces: smile, big smile, laugh, smirk, wink, kiss, and the old ones.
+
 **Free Scene Movement** is off by default. Enable it under **Pause → Mod Settings → Intimacy** to move the whole scene through walls, furniture and floors. With **Whole Scene** selected, press **RB + left stick click** or **Numpad 5** to reset.
 
 [See all changes in this update](CHANGELOG.md)
