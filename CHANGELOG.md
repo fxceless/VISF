@@ -20,6 +20,7 @@
 - **Wearing Now**, first under Accessories in the changing room, lists everything she has on, her own things too, and **X / F** takes it off.
 - Fixed clothes going on and off again and again in the changing room. The game takes headphones off for some hats and the other way round, and the mod kept putting the older one back. Now the one chosen last stays on, and headphones that were taken off stay off when the game puts a model's own ones back.
 - Light skin next to dark clothes no longer comes out too bright in the photos.
+- Fixed photos taken with HDR on: everything brighter than 80 nits was cut off, so they came out about three times too bright, burnt out in the sun and washed out at night. The mod now reads the HDR picture and the white level set in Windows, and lights the photo for her skin. Photos that are burnt out already have to be taken again.
 - One press on an Xbox controller counts once. The title passes the same press on a little later, and a short tap could change the camera or the position twice.
 - Messages wait until a photo is taken, so they are no longer in the picture.
 - A new photo is taken the moment you press the button, and you can go on while it is saved. It used to hide the buttons and wait half a second first, and to ignore a press while she was still turning.
