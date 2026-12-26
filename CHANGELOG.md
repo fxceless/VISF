@@ -28,7 +28,7 @@
 - Messages wait until a photo is taken, so they are no longer in the picture.
 - A new photo is taken the moment you press the button, and you can go on while it is saved. It used to hide the buttons and wait half a second first, and to ignore a press while she was still turning.
 - Holding Shift while typing a new name always gives a capital letter. At the start of a word it used to give a small one.
-- She stands still in the changing room and for a new photo. **Pose** (LT / T) opens a list of poses, emotes and dances from the game; Y / R switches between a frozen and a moving pose.
+- She stands still in the changing room and for a new photo. **Pose** (LT / T) opens a list of poses, emotes and dances from the game. Emotes repeat until another one is picked, or the same one again; Y / R switches between a frozen and a moving pose.
 - **Flirt** goes to the person you focus on with LT, or without LT to the one in the middle of the screen. It used to pick the closest one in front of you. **Flirt** and **Spend Time** also work from a distance while you focus on the person, and focusing on another guest makes the prompts about her.
 - Fixed people staying pinned in place after they were let go: a hold is now always taken and released outside of any game script. The game files a hold under the script that is running, so one taken in one script and released in another stayed for good. This also works under launchers that move the game's thread storage.
 - Up to 52 contacts (was 31). Cards scroll with Up / Down or the mouse wheel, and the left stick only walks. A bar over the card shows who she is and what every button does.

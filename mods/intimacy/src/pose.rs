@@ -30,8 +30,8 @@ const S: &str = "gameplay@gestures@common@gender@silent";
 
 type Lists = [&'static [Clip]; 3];
 
-/// Every dictionary and clip is in the game's `anim.rpf` (1.0.2.1). Poses and dances go on until another
-/// one is picked, an emote plays once. None of them needs anything in her hands.
+/// Every dictionary and clip is in the game's `anim.rpf` (1.0.2.1). All of them go on until another
+/// one is picked, an emote also until it is picked again. None of them needs anything in her hands.
 const SHE: Lists = [
     &[
         clip("Stand", "ambient@scenarios@stand@generic@female_a@average@base", "base"),
@@ -141,7 +141,7 @@ const LOAD_LIMIT_MS: u64 = 4_000;
 pub struct Choice {
     /// A pose or a dance: goes on until another one is chosen.
     pub base: At,
-    /// Once, then back to `base`.
+    /// Again and again instead of `base`, until it is picked a second time.
     pub emote: Option<At>,
     /// Poses stand completely still instead of breathing and swaying.
     pub still: bool,
@@ -154,7 +154,8 @@ impl Choice {
 
     fn pick(&mut self, at: At) {
         if at.0 == EMOTES {
-            self.emote = Some(at);
+            // The same one again: enough of it.
+            self.emote = if self.emote == Some(at) { None } else { Some(at) };
         } else {
             (self.base, self.emote) = (at, None);
         }
@@ -321,8 +322,7 @@ pub fn pump_locked(now: u64) -> Option<String> {
             }
             return None;
         }
-        // An emote is over, or something else took her: back to the pose.
-        choice.emote = None;
+        // Something else took her, or a clip ended by itself: the same again.
         (h.fresh, h.since) = (true, 0);
     }
     if h.since == 0 {
@@ -338,8 +338,7 @@ pub fn pump_locked(now: u64) -> Option<String> {
         }
         unsafe { rva::request_anim_dict_locked(dict) };
         if unsafe { rva::has_anim_dict_loaded_locked(dict) } {
-            let flags = if at.0 == EMOTES { 0 } else { ANIM_FLAG_LOOPING };
-            if unsafe { rva::task_scripted_anim_rate_locked(ped, dict, name, choice.rate(), flags, 0.3) }.is_some() {
+            if unsafe { rva::task_scripted_anim_rate_locked(ped, dict, name, choice.rate(), ANIM_FLAG_LOOPING, 0.3) }.is_some() {
                 h.log_still();
                 tracing::info!("intimacy/pose: '{}' at speed {}", c.name, choice.rate());
                 (h.given, h.fresh, h.since) = (Some((dict, name)), false, now);
@@ -399,7 +398,9 @@ mod tests {
         assert_eq!((c.now(), c.rate()), ((POSES, 3), 0.0));
         c.pick((EMOTES, 1));
         assert_eq!((c.now(), c.rate()), ((EMOTES, 1), 1.0));
-        c.emote = None;
+        c.pick((EMOTES, 2));
+        assert_eq!(c.now(), (EMOTES, 2));
+        c.pick((EMOTES, 2));
         assert_eq!((c.now(), c.rate()), ((POSES, 3), 0.0));
         c.pick((EMOTES, 1));
         c.pick((2, 0));
